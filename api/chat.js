@@ -31,6 +31,60 @@ module.exports = async function handler(req, res) {
 
   const memList = Array.isArray(memory) ? memory.filter(x => typeof x === "string" && x.trim()) : [];
 
+  /* ---------- وضع الصوت (Gemini TTS) ---------- */
+  if (mode === "tts") {
+    const text = String((req.body || {}).text || "").trim().slice(0, 700);
+    if (!text) return res.status(400).json({ error: "ما في نص" });
+    const voice = (req.body || {}).gender === "male" ? "Charon" : "Kore";
+
+    const candidates = [
+      process.env.GEMINI_TTS_MODEL,
+      "gemini-3.1-flash-tts-preview",
+      "gemini-3.8-flash-tts",
+      "gemini-2.5-flash-preview-tts"
+    ].filter((m, i, a) => m && a.indexOf(m) === i);
+
+    let lastErr = "";
+    for (const m of candidates) {
+      try {
+        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": process.env.GEMINI_API_KEY
+          },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: "بنبرة دافئة وهادئة: " + text }] }],
+            generationConfig: {
+              responseModalities: ["AUDIO"],
+              speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } }
+            }
+          })
+        });
+        const data = await r.json();
+        if (r.status === 429) {
+          return res.status(429).json({ error: "وصلنا حد الصوت المجاني" });
+        }
+        if (!r.ok) {
+          lastErr = (data.error && data.error.message) || ("خطأ " + r.status);
+          continue;
+        }
+        const parts = (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || [];
+        const part = parts.find(p => p.inlineData && p.inlineData.data);
+        if (part) {
+          return res.status(200).json({
+            audio: part.inlineData.data,
+            mime: part.inlineData.mimeType || "audio/L16;rate=24000"
+          });
+        }
+        lastErr = "لم يرجع صوت";
+      } catch (e) {
+        lastErr = "خطأ في الاتصال";
+      }
+    }
+    return res.status(500).json({ error: lastErr || "فشل توليد الصوت" });
+  }
+
   /* ---------- وضع استخراج الذاكرة ---------- */
   if (mode === "extract") {
     const known = memList.length ? memList.map(x => "- " + x).join("\n") : "(لا شيء)";
