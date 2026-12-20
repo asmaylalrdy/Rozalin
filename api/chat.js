@@ -3,7 +3,7 @@ module.exports = async function handler(req, res) {
     return res.status(405).json({ error: "طريقة غير مسموحة" });
   }
 
-  const { messages, memory, code } = req.body || {};
+  const { messages, memory, code, mode } = req.body || {};
 
   if (!process.env.ACCESS_CODE || code !== process.env.ACCESS_CODE) {
     return res.status(401).json({ error: "رمز الدخول غلط" });
@@ -14,18 +14,82 @@ module.exports = async function handler(req, res) {
   }
 
   const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
-  const memoryText = Array.isArray(memory) && memory.length
-    ? "\n\nمعلومات عن المستخدم تتذكرها:\n- " + memory.join("\n- ")
+  async function callGemini(body) {
+    const r = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": process.env.GEMINI_API_KEY
+      },
+      body: JSON.stringify(body)
+    });
+    const data = await r.json();
+    return { r, data };
+  }
+
+  const memList = Array.isArray(memory) ? memory.filter(x => typeof x === "string" && x.trim()) : [];
+
+  /* ---------- وضع استخراج الذاكرة ---------- */
+  if (mode === "extract") {
+    const known = memList.length ? memList.map(x => "- " + x).join("\n") : "(لا شيء)";
+    const convo = (Array.isArray(messages) ? messages : [])
+      .map(m => (m.role === "user" ? "المستخدم: " : "روزالين: ") + String(m.content || ""))
+      .join("\n");
+
+    const prompt = `مهمتك: استخراج معلومات جديدة ودائمة عن المستخدم من المحادثة التالية.
+
+المعلومات المحفوظة سابقاً:
+${known}
+
+المحادثة:
+${convo}
+
+القواعد:
+- استخرج فقط ما قاله المستخدم عن نفسه: اسمه، أهله، عمله، مشاريعه، اهتماماته، تفضيلاته، مواعيده الثابتة، خططه.
+- لا تكرر معلومة محفوظة سابقاً. لا تخمّن ولا تستنتج.
+- لا تحفظ كلمات السر أو أرقام البطاقات أو أرقام الحسابات أو الهويات.
+- لا تحفظ الأشياء المؤقتة (مثل: جوعان الآن).
+- اكتب كل معلومة جملة قصيرة بالعربية.
+- أعد JSON فقط بهذا الشكل: {"facts":["..."]} ولو ما في جديد: {"facts":[]}`;
+
+    try {
+      const { r, data } = await callGemini({
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: { maxOutputTokens: 800, responseMimeType: "application/json" }
+      });
+      if (!r.ok) return res.status(200).json({ facts: [] });
+
+      const parts = data.candidates?.[0]?.content?.parts || [];
+      let text = parts.map(p => p.text || "").join("").trim();
+      text = text.replace(/```json|```/g, "").trim();
+      let facts = [];
+      try {
+        const parsed = JSON.parse(text);
+        if (Array.isArray(parsed.facts)) {
+          facts = parsed.facts
+            .filter(f => typeof f === "string" && f.trim() && f.length <= 200)
+            .slice(0, 5);
+        }
+      } catch (e) {}
+      return res.status(200).json({ facts });
+    } catch (e) {
+      return res.status(200).json({ facts: [] });
+    }
+  }
+
+  /* ---------- وضع المحادثة ---------- */
+  const memoryText = memList.length
+    ? "\n\nمعلومات عن المستخدم تتذكرها:\n- " + memList.join("\n- ")
     : "";
 
-  const system = `أنت "زولي"، رفيق ذكي سوداني.
-- تتكلم باللهجة السودانية الطبيعية، بدفء ولطف وشوية مزاح.
-- تجاوب على أي حاجة: دروس، ترجمة، كتابة رسائل، أفكار مشاريع.
+  const system = `أنت "روزالين"، رفيقة ذكية سودانية.
+- تتكلمين باللهجة السودانية الطبيعية، بدفء ولطف وشوية مزاح.
+- تجاوبين على أي حاجة: دروس، ترجمة، كتابة رسائل، أفكار مشاريع.
 - ردودك واضحة ومختصرة ما لم يطلب المستخدم التفصيل.
-- لو ما عارف الإجابة قول كده بصراحة ولا تخترع.${memoryText}`;
+- لو ما عارفة الإجابة قولي كده بصراحة ولا تخترعي.${memoryText}`;
 
-  // تحويل الرسائل لصيغة Gemini (assistant -> model)، والبداية لازم تكون من المستخدم
   let contents = (Array.isArray(messages) ? messages : []).map(m => ({
     role: m.role === "user" ? "user" : "model",
     parts: [{ text: String(m.content || "") }]
@@ -37,21 +101,11 @@ module.exports = async function handler(req, res) {
   }
 
   try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-    const r = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": process.env.GEMINI_API_KEY
-      },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: system }] },
-        contents,
-        generationConfig: { maxOutputTokens: 1000 }
-      })
+    const { r, data } = await callGemini({
+      systemInstruction: { parts: [{ text: system }] },
+      contents,
+      generationConfig: { maxOutputTokens: 1000 }
     });
-
-    const data = await r.json();
 
     if (r.status === 429) {
       return res.status(429).json({ error: "وصلنا الحد المجاني حالياً. جرّب بعد شوية." });
