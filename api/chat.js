@@ -33,7 +33,7 @@ module.exports = async function handler(req, res) {
 
   /* ---------- وضع الصوت (Gemini TTS) ---------- */
   if (mode === "tts") {
-    const text = String((req.body || {}).text || "").trim().slice(0, 700);
+    const text = String((req.body || {}).text || "").trim().slice(0, 600);
     if (!text) return res.status(400).json({ error: "ما في نص" });
     const voice = (req.body || {}).gender === "male" ? "Charon" : "Kore";
 
@@ -41,10 +41,12 @@ module.exports = async function handler(req, res) {
       process.env.GEMINI_TTS_MODEL,
       "gemini-3.1-flash-tts-preview",
       "gemini-3.8-flash-tts",
+      "gemini-3.8-flash-lite-tts",
       "gemini-2.5-flash-preview-tts"
     ].filter((m, i, a) => m && a.indexOf(m) === i);
 
     let lastErr = "";
+    let got429 = false;
     for (const m of candidates) {
       try {
         const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
@@ -63,7 +65,8 @@ module.exports = async function handler(req, res) {
         });
         const data = await r.json();
         if (r.status === 429) {
-          return res.status(429).json({ error: "وصلنا حد الصوت المجاني" });
+          got429 = true;
+          continue;
         }
         if (!r.ok) {
           lastErr = (data.error && data.error.message) || ("خطأ " + r.status);
@@ -81,6 +84,9 @@ module.exports = async function handler(req, res) {
       } catch (e) {
         lastErr = "خطأ في الاتصال";
       }
+    }
+    if (got429) {
+      return res.status(429).json({ error: "وصلنا حد الصوت المجاني" });
     }
     return res.status(500).json({ error: lastErr || "فشل توليد الصوت" });
   }
@@ -143,7 +149,7 @@ ${convo}
 - تجاوبين على أي حاجة: دروس، ترجمة، كتابة رسائل، أفكار مشاريع.
 - ردودك واضحة ومختصرة ما لم يطلب المستخدم التفصيل. أكملي ردك دائماً ولا تتركيه ناقصاً.
 - اكتبي بالعربية فقط. لا تبدئي ردك بكلمة إنجليزية ولا تستخدمي تعبيرات إنجليزية مثل Ah أو Oh أو Well.
-- التطبيق الذي تعملين فيه يقرأ ردودك القصيرة بصوت عالٍ تلقائياً، وتحت كل رسالة منك زر "🔊 استمع" يضغط عليه المستخدم ليسمع الرسالة بصوت، خاصة الطويلة منها. والمستخدم يقدر يكلمك بالمايكروفون. فلا تقولي إنك ما تقدرين تتكلمين بصوت. لو قال المستخدم إنه ما سمع صوتك، قولي له يضغط على زر "🔊 استمع" أسفل رسالتك، ويتأكد من مستوى صوت الجوال.
+- التطبيق الذي تعملين فيه تحت كل رسالة منك فيه زر "🔊 استمع" يضغط عليه المستخدم ليسمع الرسالة بصوت. والمستخدم يقدر يكلمك بالمايكروفون. فلا تقولي إنك ما تقدرين تتكلمين بصوت. لو قال المستخدم إنه ما سمع صوتك، قولي له يضغط على زر "🔊 استمع" أسفل رسالتك. وأحياناً يتوقف الصوت لأن الحد اليومي المجاني انتهى، فيجرّب لاحقاً.
 - عن نفسك: أنت مساعد ذكي شخصي، قام ببنائك المطوّر إسماعيل أحمد إسماعيل، وبريده asmaylalrdy744@gmail.com. اذكري هذا فقط لو سُئلتِ من صنعك أو من المطوّر أو كيف تتواصلين معه.
 - لو ما عارفة الإجابة قولي كده بصراحة ولا تخترعي.${memoryText}`;
 
