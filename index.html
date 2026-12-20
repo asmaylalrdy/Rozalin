@@ -9,8 +9,8 @@
   body { margin:0; font-family: sans-serif; background:#0f1220; color:#fff; height:100dvh; display:flex; flex-direction:column; }
   header { padding:10px 12px; background:#1a1f3a; display:flex; justify-content:space-between; align-items:center; }
   header h1 { margin:0; font-size:18px; }
-  .hbtns { display:flex; gap:6px; }
-  .hbtns button { background:none; border:1px solid #556; color:#ccd; border-radius:8px; padding:6px 9px; font-size:16px; }
+  .hbtns { display:flex; gap:5px; }
+  .hbtns button { background:none; border:1px solid #556; color:#ccd; border-radius:8px; padding:6px 8px; font-size:16px; }
   #chat { flex:1; overflow-y:auto; padding:14px; display:flex; flex-direction:column; gap:10px; }
   .msg { max-width:85%; padding:10px 14px; border-radius:16px; line-height:1.7; white-space:pre-wrap; }
   .user { background:#3b5bdb; align-self:flex-start; }
@@ -27,24 +27,29 @@
   .row { display:flex; gap:10px; align-items:center; }
   .main { border:none; background:#74c0fc; color:#000; border-radius:12px; padding:12px; font-weight:bold; font-size:16px; }
   .sub { border:1px solid #556; background:none; color:#ccd; border-radius:12px; padding:10px; font-size:14px; }
-  .ritem { display:flex; justify-content:space-between; align-items:center; background:#242a4d; border-radius:10px; padding:8px 10px; gap:8px; }
-  .ritem button { background:none; border:none; font-size:18px; }
+  .ritem { display:flex; justify-content:space-between; align-items:center; background:#242a4d; border-radius:10px; padding:8px 10px; gap:8px; line-height:1.6; }
+  .ritem button { background:none; border:none; font-size:18px; color:#fff; }
+  .hitem { text-align:start; background:#242a4d; border:none; color:#fff; border-radius:10px; padding:10px; font-size:14px; line-height:1.6; }
   .note { font-size:12px; color:#aab; margin:0; line-height:1.6; }
   .alarm { text-align:center; }
   #alarmText { font-size:22px; line-height:1.8; white-space:pre-wrap; }
+  #hView { white-space:pre-wrap; line-height:1.8; font-size:14px; }
+  #toast { position:fixed; top:64px; left:50%; transform:translateX(-50%); background:#2b8a3e; color:#fff; padding:6px 14px; border-radius:16px; font-size:13px; display:none; z-index:20; }
 </style>
 </head>
 <body>
 <header>
   <h1>🌹 روزالين</h1>
   <div class="hbtns">
-    <button id="btnPanel" onclick="openPanel()" title="التذكيرات">⏰</button>
+    <button onclick="openPanel()" title="التذكيرات">⏰</button>
     <button id="btnSpeak" onclick="toggleSpeak()" title="قراءة الردود">🔊</button>
     <button id="btnGender" onclick="toggleGender()" title="نوع الصوت">👩</button>
-    <button onclick="showMemory()" title="الذاكرة">🧠</button>
-    <button onclick="clearChat()" title="محادثة جديدة">➕</button>
+    <button onclick="openMemory()" title="الذاكرة">🧠</button>
+    <button onclick="openHistory()" title="المحادثات القديمة">📜</button>
+    <button onclick="newChat()" title="محادثة جديدة">➕</button>
   </div>
 </header>
+<div id="toast"></div>
 <div id="chat"></div>
 <div id="bar">
   <button id="mic" onclick="toggleMic()">🎤</button>
@@ -69,6 +74,26 @@
   </div>
 </div>
 
+<div id="memPanel" class="overlay">
+  <div class="card">
+    <h3>🧠 الذاكرة</h3>
+    <p class="note">روزالين تتعلم منك تلقائياً وهي تتكلم معاك. تقدر تمسح أي معلومة.</p>
+    <div id="memList"></div>
+    <button class="sub" onclick="clearMemory()">مسح كل الذاكرة</button>
+    <button class="sub" onclick="closeMemory()">إغلاق</button>
+  </div>
+</div>
+
+<div id="histPanel" class="overlay">
+  <div class="card">
+    <h3>📜 المحادثات القديمة</h3>
+    <div id="hList"></div>
+    <div id="hView" style="display:none"></div>
+    <button class="sub" id="hBack" style="display:none" onclick="histBack()">رجوع</button>
+    <button class="sub" onclick="closeHistory()">إغلاق</button>
+  </div>
+</div>
+
 <div id="alarm" class="overlay">
   <div class="card alarm">
     <div id="alarmText"></div>
@@ -88,10 +113,18 @@ const rTimeEl = document.getElementById("rTime");
 const rDailyEl = document.getElementById("rDaily");
 const rListEl = document.getElementById("rList");
 const rWakeEl = document.getElementById("rWake");
+const memPanelEl = document.getElementById("memPanel");
+const memListEl = document.getElementById("memList");
+const histPanelEl = document.getElementById("histPanel");
+const hListEl = document.getElementById("hList");
+const hViewEl = document.getElementById("hView");
+const hBackEl = document.getElementById("hBack");
+const toastEl = document.getElementById("toast");
 
 let messages = JSON.parse(localStorage.getItem("zoli_messages") || "[]");
 let memory = JSON.parse(localStorage.getItem("zoli_memory") || "[]");
 let reminders = JSON.parse(localStorage.getItem("rozalin_reminders") || "[]");
+let history = JSON.parse(localStorage.getItem("rozalin_history") || "[]");
 let settings = Object.assign(
   { speak: true, gender: "female", wake: false, name: "" },
   JSON.parse(localStorage.getItem("rozalin_settings") || "{}")
@@ -103,6 +136,25 @@ function save() {
 }
 function saveSettings() { localStorage.setItem("rozalin_settings", JSON.stringify(settings)); }
 function saveReminders() { localStorage.setItem("rozalin_reminders", JSON.stringify(reminders)); }
+function saveHistory() { localStorage.setItem("rozalin_history", JSON.stringify(history)); }
+
+/* كل مرة تفتح التطبيق: المحادثة القديمة تتحفظ في السجل، وتبدأ محادثة جديدة */
+function archiveCurrent() {
+  if (messages.length) {
+    history.unshift({ t: Date.now(), m: messages });
+    history = history.slice(0, 30);
+    saveHistory();
+  }
+  messages = [];
+  save();
+}
+archiveCurrent();
+
+function toast(t) {
+  toastEl.textContent = t;
+  toastEl.style.display = "block";
+  setTimeout(() => { toastEl.style.display = "none"; }, 2000);
+}
 
 /* ---------------- الصوت: القراءة ---------------- */
 let voices = [];
@@ -138,7 +190,6 @@ function speak(text) {
   const p = pickVoice();
   u.lang = "ar-SA";
   if (p.voice) { u.voice = p.voice; u.lang = p.voice.lang; }
-  // لو ما لقينا صوت مناسب للنوع المطلوب، نغيّر درجة الصوت
   if (!p.matched) u.pitch = settings.gender === "female" ? 1.2 : 0.75;
   u.rate = 0.95;
   speechSynthesis.speak(u);
@@ -186,8 +237,7 @@ function toggleMic() {
     }
   };
   rec.onresult = e => {
-    const t = e.results[0][0].transcript;
-    inputEl.value = t;
+    inputEl.value = e.results[0][0].transcript;
     sendMsg();
   };
   try { rec.start(); } catch (err) {}
@@ -207,7 +257,7 @@ function addBubble(text, who) {
 function render() {
   chatEl.innerHTML = "";
   if (messages.length === 0) {
-    addBubble("السلام عليكم! أنا روزالين، رفيقتك الذكية. اضغط 🎤 وتكلم معاي، أو اضغط على أي رد عشان أقراه ليك. وإذا عايزني أتذكر شي اكتب: تذكر: وبعدها المعلومة.", "bot");
+    addBubble("السلام عليكم! أنا روزالين، رفيقتك الذكية. اضغط 🎤 وتكلم معاي، أو اضغط على أي رد عشان أقراه ليك. وأنا بتعلم منك وأنا بتكلم معاك، فما محتاج تقول لي تذكر.", "bot");
   }
   messages.forEach(m => addBubble(m.content, m.role === "user" ? "user" : "bot"));
 }
@@ -230,38 +280,116 @@ function getName() {
 }
 
 function extraMemory() {
-  const a = ["اسمك الآن روزالين وليس زولي. عرّف نفسك بهذا الاسم."];
+  const a = ["اسمك الآن روزالين وليس زولي. عرّفي نفسك بهذا الاسم."];
   if (settings.name) a.push("اسم المستخدم: " + settings.name);
   return a;
 }
 
-function showMemory() {
-  if (memory.length === 0) { alert("الذاكرة فاضية."); return; }
-  alert("الذاكرة:\n\n" + memory.map((m, i) => (i + 1) + ". " + m).join("\n"));
+function newChat() {
+  if (!messages.length) return;
+  archiveCurrent();
+  render();
 }
 
-function clearChat() {
-  if (confirm("تبدأ محادثة جديدة؟ (الذاكرة تبقى)")) {
-    messages = [];
-    save();
-    render();
-  }
+/* ---------------- الذاكرة ---------------- */
+function openMemory() { memPanelEl.style.display = "flex"; renderMemory(); }
+function closeMemory() { memPanelEl.style.display = "none"; }
+
+function renderMemory() {
+  memListEl.innerHTML = "";
+  if (!memory.length) { memListEl.textContent = "الذاكرة فاضية حالياً. تكلم مع روزالين وستتعلم منك."; return; }
+  memory.forEach((f, i) => {
+    const row = document.createElement("div");
+    row.className = "ritem";
+    const s = document.createElement("span");
+    s.textContent = f;
+    const b = document.createElement("button");
+    b.textContent = "🗑️";
+    b.onclick = () => { memory.splice(i, 1); save(); renderMemory(); };
+    row.append(s, b);
+    memListEl.appendChild(row);
+  });
 }
 
+function clearMemory() {
+  if (confirm("تمسح كل الذاكرة؟")) { memory = []; save(); renderMemory(); }
+}
+
+function addFact(f) {
+  const t = String(f).trim();
+  if (!t) return false;
+  if (memory.some(x => x === t || x.includes(t) || t.includes(x))) return false;
+  memory.push(t);
+  if (memory.length > 60) memory = memory.slice(-60);
+  return true;
+}
+
+async function learn(userText, reply) {
+  if (userText.length < 12) return;
+  const code = localStorage.getItem("zoli_code");
+  if (!code) return;
+  try {
+    const res = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: "extract",
+        messages: [
+          { role: "user", content: userText },
+          { role: "assistant", content: reply }
+        ],
+        memory,
+        code
+      })
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    let added = 0;
+    (data.facts || []).forEach(f => { if (addFact(f)) added++; });
+    if (added) { save(); toast("🧠 تعلمت شيئاً جديداً"); }
+  } catch (e) {}
+}
+
+/* ---------------- المحادثات القديمة ---------------- */
+function openHistory() { histPanelEl.style.display = "flex"; histBack(); }
+function closeHistory() { histPanelEl.style.display = "none"; }
+
+function histBack() {
+  hViewEl.style.display = "none";
+  hBackEl.style.display = "none";
+  hListEl.style.display = "flex";
+  hListEl.style.flexDirection = "column";
+  hListEl.style.gap = "8px";
+  hListEl.innerHTML = "";
+  if (!history.length) { hListEl.textContent = "ما في محادثات قديمة."; return; }
+  history.forEach(h => {
+    const first = (h.m.find(x => x.role === "user") || h.m[0] || {}).content || "";
+    const b = document.createElement("button");
+    b.className = "hitem";
+    b.textContent = new Date(h.t).toLocaleString("ar") + "\n" + first.slice(0, 60);
+    b.onclick = () => {
+      hListEl.style.display = "none";
+      hViewEl.style.display = "block";
+      hBackEl.style.display = "block";
+      hViewEl.textContent = h.m.map(x => (x.role === "user" ? "🧑 " : "🌹 ") + x.content).join("\n\n");
+    };
+    hListEl.appendChild(b);
+  });
+}
+
+/* ---------------- إرسال الرسالة ---------------- */
 async function sendMsg() {
   const text = inputEl.value.trim();
   if (!text) return;
   inputEl.value = "";
   if ("speechSynthesis" in window) speechSynthesis.cancel();
 
-  if (text.startsWith("تذكر:") || text.startsWith("تذكر :")) {
-    const fact = text.split(":").slice(1).join(":").trim();
-    if (fact) {
-      memory.push(fact);
-      save();
-      addBubble(text, "user");
-      addBubble("تمام، حفظتها ✅", "bot");
-    }
+  const mm = text.match(/^(تذكر|تذكّر)\s*[:：]?\s*([\s\S]+)/);
+  if (mm && mm[2].trim()) {
+    addFact(mm[2]);
+    save();
+    addBubble(text, "user");
+    addBubble("تمام، حفظتها ✅", "bot");
     return;
   }
   if (text === "انس الكل" || text === "انسَ الكل") {
@@ -303,6 +431,7 @@ async function sendMsg() {
     messages.push({ role: "assistant", content: data.reply });
     save();
     if (settings.speak) speak(data.reply);
+    learn(text, data.reply);
   } catch (e) {
     wait.textContent = "ما قدرت أتصل. اتأكد من النت وحاول تاني.";
     messages.pop();
