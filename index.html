@@ -37,7 +37,7 @@
   .alarm { text-align:center; }
   #alarmText { font-size:22px; line-height:1.8; white-space:pre-wrap; }
   #hView { white-space:pre-wrap; line-height:1.8; font-size:14px; }
-  #toast { position:fixed; top:64px; left:50%; transform:translateX(-50%); background:#2b8a3e; color:#fff; padding:6px 14px; border-radius:16px; font-size:13px; display:none; z-index:20; max-width:90%; text-align:center; }
+  #toast { position:fixed; top:64px; left:50%; transform:translateX(-50%); background:#2b8a3e; color:#fff; padding:8px 14px; border-radius:16px; font-size:13px; display:none; z-index:20; max-width:90%; text-align:center; line-height:1.6; }
 </style>
 </head>
 <body>
@@ -45,7 +45,7 @@
   <h1>🌹 روزالين</h1>
   <div class="hbtns">
     <button onclick="openPanel()" title="التذكيرات">⏰</button>
-    <button id="btnSpeak" onclick="toggleSpeak()" title="القراءة التلقائية للردود القصيرة">🔊</button>
+    <button id="btnSpeak" onclick="toggleSpeak()" title="القراءة التلقائية للردود القصيرة">🔇</button>
     <button id="btnGender" onclick="toggleGender()" title="نوع الصوت">👩</button>
     <button onclick="openMemory()" title="الذاكرة">🧠</button>
     <button onclick="openHistory()" title="المحادثات القديمة">📜</button>
@@ -72,7 +72,7 @@
     <div id="rList"></div>
     <button class="sub" onclick="testVoice()">🔈 جرّب الصوت</button>
     <label><input type="checkbox" id="rWake" onchange="toggleWake()"> أبقِ الشاشة شغالة (يزيد فرصة وصول التنبيه)</label>
-    <p class="note">التنبيه يشتغل والتطبيق مفتوح على الشاشة. لو أغلقت المتصفح أو قفل الجوال شاشته، ممكن ما يجي.</p>
+    <p class="note">التنبيه يشتغل والتطبيق مفتوح على الشاشة. لو أغلقت المتصفح أو قفل الجوال شاشته، ممكن ما يجي. وصوت التنبيه يستهلك من الحصة اليومية المجانية للصوت.</p>
     <button class="sub" onclick="closePanel()">إغلاق</button>
   </div>
 </div>
@@ -105,7 +105,7 @@
 </div>
 
 <script>
-/* الردود الأقصر من هذا العدد (حروف) تُقرأ تلقائياً. غيّر الرقم لو أردت. */
+/* الردود الأقصر من هذا العدد (حروف) تُقرأ تلقائياً لو فعّلت القراءة التلقائية. */
 const AUTO_MAX = 220;
 
 const chatEl = document.getElementById("chat");
@@ -132,7 +132,7 @@ let memory = JSON.parse(localStorage.getItem("zoli_memory") || "[]");
 let reminders = JSON.parse(localStorage.getItem("rozalin_reminders") || "[]");
 let history = JSON.parse(localStorage.getItem("rozalin_history") || "[]");
 let settings = Object.assign(
-  { speak: true, gender: "female", wake: false, name: "" },
+  { auto: false, gender: "female", wake: false, name: "" },
   JSON.parse(localStorage.getItem("rozalin_settings") || "{}")
 );
 
@@ -156,10 +156,12 @@ function archiveCurrent() {
 }
 archiveCurrent();
 
-function toast(t) {
+let toastTimer = null;
+function toast(t, ms) {
   toastEl.textContent = t;
   toastEl.style.display = "block";
-  setTimeout(() => { toastEl.style.display = "none"; }, 2800);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toastEl.style.display = "none"; }, ms || 2800);
 }
 
 /* ---------------- الصوت: تشغيل الصوت ---------------- */
@@ -190,15 +192,21 @@ async function fetchTTS(text) {
   const key = settings.gender + "|" + text;
   if (ttsCache.has(key)) return ttsCache.get(key);
   const code = localStorage.getItem("zoli_code");
-  if (!code) throw new Error("no code");
+  if (!code) { const e0 = new Error("no code"); e0.status = 401; throw e0; }
   const res = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ mode: "tts", text, gender: settings.gender, code })
   });
-  if (!res.ok) throw new Error("tts " + res.status);
+  if (!res.ok) {
+    let msg = "";
+    try { const j = await res.json(); msg = j.error || ""; } catch (e) {}
+    const err = new Error(msg || ("خطأ " + res.status));
+    err.status = res.status;
+    throw err;
+  }
   const d = await res.json();
-  if (!d.audio) throw new Error("no audio");
+  if (!d.audio) throw new Error("لم يرجع صوت");
   const m = /rate=(\d+)/.exec(d.mime || "");
   const out = { data: d.audio, rate: m ? parseInt(m[1], 10) : 24000 };
   if (text.length <= 120) {
@@ -308,13 +316,20 @@ function deviceSpeak(text) {
 }
 
 /* ---------------- الصوت: الدالة الرئيسية ---------------- */
+function explainError(e) {
+  const st = e && e.status;
+  if (st === 429) return "خلص حد الصوت المجاني لليوم. يتجدد حوالي الساعة 10 صباحاً بتوقيت السودان.";
+  if (st === 401) return "اكتب رمز الدخول أولاً (أرسل أي رسالة).";
+  return "تعذر الصوت: " + ((e && e.message) || "سبب غير معروف");
+}
+
 async function speak(text) {
   const t = cleanForSpeech(text);
   if (!t || !/[\p{L}\p{N}]/u.test(t)) return;
   stopSpeaking();
   const token = speakToken;
   ensureAudio();
-  const chunks = chunkText(t, 300);
+  const chunks = chunkText(t, 500);
   let nextP = fetchTTS(chunks[0]);
   nextP.catch(() => {});
   for (let i = 0; i < chunks.length; i++) {
@@ -324,38 +339,41 @@ async function speak(text) {
     } catch (e) {
       if (token !== speakToken) return;
       if (pickVoice().voice) {
-        if (!cloudWarned) { cloudWarned = true; toast("الصوت السحابي غير متاح الآن، استخدمت صوت الجوال"); }
+        if (!cloudWarned) { cloudWarned = true; toast(explainError(e) + " استخدمت صوت الجوال.", 6000); }
         deviceSpeak(chunks.slice(i).join(" "));
       } else {
-        toast("تعذر تشغيل الصوت الآن. اضغط 🔊 استمع بعد شوية.");
+        toast(explainError(e), 7000);
       }
       return;
     }
     if (token !== speakToken) return;
-    nextP = (i + 1 < chunks.length) ? fetchTTS(chunks[i + 1]) : null;
-    if (nextP) nextP.catch(() => {});
+    nextP = null;
     try {
       await playBuffer(pcmToBuffer(audio));
-    } catch (e) { return; }
+    } catch (er) { return; }
     if (token !== speakToken) return;
+    if (i + 1 < chunks.length) {
+      nextP = fetchTTS(chunks[i + 1]);
+      nextP.catch(() => {});
+    }
   }
 }
 
 function refreshButtons() {
-  document.getElementById("btnSpeak").textContent = settings.speak ? "🔊" : "🔇";
+  document.getElementById("btnSpeak").textContent = settings.auto ? "🔊" : "🔇";
   document.getElementById("btnGender").textContent = settings.gender === "female" ? "👩" : "👨";
   rWakeEl.checked = !!settings.wake;
 }
 function toggleSpeak() {
-  settings.speak = !settings.speak;
+  settings.auto = !settings.auto;
   saveSettings(); refreshButtons();
-  if (!settings.speak) stopSpeaking();
-  toast(settings.speak ? "القراءة التلقائية للردود القصيرة: شغالة" : "القراءة التلقائية: موقوفة");
+  if (!settings.auto) stopSpeaking();
+  toast(settings.auto ? "القراءة التلقائية للردود القصيرة: شغالة (تستهلك من الحصة المجانية)" : "القراءة التلقائية: موقوفة. اضغط 🔊 استمع تحت أي رد.", 3500);
 }
 function toggleGender() {
   settings.gender = settings.gender === "female" ? "male" : "female";
   saveSettings(); refreshButtons();
-  speak(settings.gender === "female" ? "أهلاً يا إسماعيل، أنا روزالين." : "أهلاً يا إسماعيل، أنا صوت الرجل.");
+  toast(settings.gender === "female" ? "الصوت: امرأة 👩" : "الصوت: رجل 👨");
 }
 function testVoice() {
   speak((settings.name ? "يا " + settings.name + "، " : "") + "قوم للصلاة");
@@ -432,7 +450,7 @@ function addAbout() {
 function render() {
   chatEl.innerHTML = "";
   if (messages.length === 0) {
-    addBubble("السلام عليكم! أنا روزالين، رفيقتك الذكية. اضغط 🎤 وتكلم معاي. الردود القصيرة بقراها ليك تلقائياً، والطويلة اضغط زر 🔊 استمع تحتها. وأنا بتعلم منك وأنا بتكلم معاك، فما محتاج تقول لي تذكر.", "bot");
+    addBubble("السلام عليكم! أنا روزالين، رفيقتك الذكية. اضغط 🎤 وتكلم معاي، ولو عايز تسمع ردي اضغط زر 🔊 استمع تحته. وأنا بتعلم منك وأنا بتكلم معاك، فما محتاج تقول لي تذكر.", "bot");
     addAbout();
   }
   messages.forEach(m => addBubble(m.content, m.role === "user" ? "user" : "bot"));
@@ -607,10 +625,7 @@ async function sendMsg() {
     setText(wait, data.reply);
     messages.push({ role: "assistant", content: data.reply });
     save();
-    if (settings.speak) {
-      if (data.reply.length <= AUTO_MAX) speak(data.reply);
-      else toast("اضغط 🔊 استمع تحت الرسالة لتسمعها");
-    }
+    if (settings.auto && data.reply.length <= AUTO_MAX) speak(data.reply);
     learn(text, data.reply);
   } catch (e) {
     setText(wait, "ما قدرت أتصل. اتأكد من النت وحاول تاني.");
