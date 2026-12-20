@@ -36,7 +36,7 @@
   .alarm { text-align:center; }
   #alarmText { font-size:22px; line-height:1.8; white-space:pre-wrap; }
   #hView { white-space:pre-wrap; line-height:1.8; font-size:14px; }
-  #toast { position:fixed; top:64px; left:50%; transform:translateX(-50%); background:#2b8a3e; color:#fff; padding:6px 14px; border-radius:16px; font-size:13px; display:none; z-index:20; }
+  #toast { position:fixed; top:64px; left:50%; transform:translateX(-50%); background:#2b8a3e; color:#fff; padding:6px 14px; border-radius:16px; font-size:13px; display:none; z-index:20; max-width:90%; text-align:center; }
 </style>
 </head>
 <body>
@@ -155,12 +155,81 @@ archiveCurrent();
 function toast(t) {
   toastEl.textContent = t;
   toastEl.style.display = "block";
-  setTimeout(() => { toastEl.style.display = "none"; }, 2000);
+  setTimeout(() => { toastEl.style.display = "none"; }, 2500);
 }
 
-/* ---------------- الصوت: القراءة ---------------- */
-let voices = [];
+/* ---------------- الصوت: تشغيل الصوت ---------------- */
+let audioCtx = null;
+let curSource = null;
 let speakToken = 0;
+let cloudWarned = false;
+
+function ensureAudio() {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+  } catch (e) {}
+}
+document.addEventListener("pointerdown", ensureAudio);
+
+function stopSpeaking() {
+  speakToken++;
+  try { if (curSource) { curSource.stop(); } } catch (e) {}
+  curSource = null;
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+}
+
+/* ---------------- الصوت: صوت جوجل (Gemini) ---------------- */
+const ttsCache = new Map();
+
+async function fetchTTS(text) {
+  const key = settings.gender + "|" + text;
+  if (ttsCache.has(key)) return ttsCache.get(key);
+  const code = localStorage.getItem("zoli_code");
+  if (!code) throw new Error("no code");
+  const res = await fetch("/api/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "tts", text, gender: settings.gender, code })
+  });
+  if (!res.ok) throw new Error("tts " + res.status);
+  const d = await res.json();
+  if (!d.audio) throw new Error("no audio");
+  const m = /rate=(\d+)/.exec(d.mime || "");
+  const out = { data: d.audio, rate: m ? parseInt(m[1], 10) : 24000 };
+  if (text.length <= 120) {
+    if (ttsCache.size > 20) ttsCache.clear();
+    ttsCache.set(key, out);
+  }
+  return out;
+}
+
+function pcmToBuffer(a) {
+  const bin = atob(a.data);
+  const len = bin.length >> 1;
+  const buf = audioCtx.createBuffer(1, len, a.rate);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) {
+    let v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
+    if (v >= 32768) v -= 65536;
+    ch[i] = v / 32768;
+  }
+  return buf;
+}
+
+function playBuffer(buf) {
+  return new Promise(resolve => {
+    const s = audioCtx.createBufferSource();
+    s.buffer = buf;
+    s.connect(audioCtx.destination);
+    s.onended = resolve;
+    curSource = s;
+    s.start();
+  });
+}
+
+/* ---------------- الصوت: صوت الجوال (احتياطي) ---------------- */
+let voices = [];
 function loadVoices() { voices = ("speechSynthesis" in window) ? speechSynthesis.getVoices() : []; }
 if ("speechSynthesis" in window) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
 
@@ -186,7 +255,6 @@ function cleanForSpeech(t) {
     .trim();
 }
 
-/* تقسيم النص لجمل قصيرة عشان القراءة ما تتوقف */
 function chunkText(t, max) {
   max = max || 140;
   const sentences = t.split(/(?<=[.!؟?؛])\s+/);
@@ -212,18 +280,13 @@ function chunkText(t, max) {
   return out;
 }
 
-function stopSpeaking() {
-  speakToken++;
-  if ("speechSynthesis" in window) speechSynthesis.cancel();
-}
-
-function speak(text) {
+function deviceSpeak(text) {
   if (!("speechSynthesis" in window)) return;
   const t = cleanForSpeech(text);
   if (!t) return;
   stopSpeaking();
   const token = speakToken;
-  const chunks = chunkText(t);
+  const chunks = chunkText(t, 140);
   const p = pickVoice();
   let i = 0;
   const next = () => {
@@ -240,6 +303,36 @@ function speak(text) {
   setTimeout(next, 100);
 }
 
+/* ---------------- الصوت: الدالة الرئيسية ---------------- */
+async function speak(text) {
+  const t = cleanForSpeech(text);
+  if (!t) return;
+  stopSpeaking();
+  const token = speakToken;
+  ensureAudio();
+  const chunks = chunkText(t, 300);
+  let nextP = fetchTTS(chunks[0]);
+  nextP.catch(() => {});
+  for (let i = 0; i < chunks.length; i++) {
+    let audio;
+    try {
+      audio = await nextP;
+    } catch (e) {
+      if (token !== speakToken) return;
+      if (!cloudWarned) { cloudWarned = true; toast("الصوت السحابي غير متاح الآن، استخدمت صوت الجوال"); }
+      deviceSpeak(chunks.slice(i).join(" "));
+      return;
+    }
+    if (token !== speakToken) return;
+    nextP = (i + 1 < chunks.length) ? fetchTTS(chunks[i + 1]) : null;
+    if (nextP) nextP.catch(() => {});
+    try {
+      await playBuffer(pcmToBuffer(audio));
+    } catch (e) { return; }
+    if (token !== speakToken) return;
+  }
+}
+
 function refreshButtons() {
   document.getElementById("btnSpeak").textContent = settings.speak ? "🔊" : "🔇";
   document.getElementById("btnGender").textContent = settings.gender === "female" ? "👩" : "👨";
@@ -253,7 +346,7 @@ function toggleSpeak() {
 function toggleGender() {
   settings.gender = settings.gender === "female" ? "male" : "female";
   saveSettings(); refreshButtons();
-  speak(settings.gender === "female" ? "أهلاً، أنا روزالين." : "أهلاً، أنا صوت الرجل.");
+  speak(settings.gender === "female" ? "أهلاً يا إسماعيل، أنا روزالين." : "أهلاً يا إسماعيل، أنا صوت الرجل.");
 }
 function testVoice() {
   speak((settings.name ? "يا " + settings.name + "، " : "") + "قوم للصلاة");
@@ -265,6 +358,7 @@ let rec = null, listening = false, recLang = "ar-SD";
 
 function toggleMic() {
   if (!SR) { alert("المتصفح ما بدعم الإدخال الصوتي. استخدم Chrome."); return; }
+  ensureAudio();
   if (listening && rec) { rec.stop(); return; }
   stopSpeaking();
   rec = new SR();
@@ -440,6 +534,7 @@ async function sendMsg() {
   const text = inputEl.value.trim();
   if (!text) return;
   inputEl.value = "";
+  ensureAudio();
   stopSpeaking();
 
   const mm = text.match(/^(تذكر|تذكّر)\s*[:：]?\s*([\s\S]+)/);
@@ -552,10 +647,10 @@ function renderReminders() {
   });
 }
 
-let audioCtx = null, alarmTimer = null;
+let alarmTimer = null;
 function beepOnce() {
   try {
-    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    ensureAudio();
     const o = audioCtx.createOscillator();
     const g = audioCtx.createGain();
     o.frequency.value = 880;
@@ -576,13 +671,13 @@ function fire(r, late) {
   } catch (e) {}
   clearInterval(alarmTimer);
   let n = 0;
-  const round = () => { beepOnce(); setTimeout(() => speak(phrase), 400); };
+  const round = () => { beepOnce(); setTimeout(() => speak(phrase), 500); };
   round();
   alarmTimer = setInterval(() => {
     n++;
     if (n >= 6) { stopAlarm(); return; }
     round();
-  }, 12000);
+  }, 14000);
 }
 
 function stopAlarm() {
