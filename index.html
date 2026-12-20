@@ -15,6 +15,8 @@
   .msg { max-width:85%; padding:10px 14px; border-radius:16px; line-height:1.7; white-space:pre-wrap; }
   .user { background:#3b5bdb; align-self:flex-start; }
   .bot { background:#242a4d; align-self:flex-end; cursor:pointer; }
+  .about { align-self:center; text-align:center; font-size:12px; color:#aab; border:1px solid #334; border-radius:12px; padding:8px 12px; margin-top:6px; line-height:1.9; }
+  .about a { color:#74c0fc; direction:ltr; unicode-bidi:embed; }
   #bar { display:flex; gap:8px; padding:10px; background:#1a1f3a; align-items:center; }
   #input { flex:1; padding:12px; border-radius:20px; border:none; font-size:16px; background:#2b3160; color:#fff; min-width:0; }
   #send { border:none; background:#74c0fc; color:#000; border-radius:20px; padding:12px 18px; font-weight:bold; }
@@ -158,6 +160,7 @@ function toast(t) {
 
 /* ---------------- الصوت: القراءة ---------------- */
 let voices = [];
+let speakToken = 0;
 function loadVoices() { voices = ("speechSynthesis" in window) ? speechSynthesis.getVoices() : []; }
 if ("speechSynthesis" in window) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
 
@@ -175,24 +178,66 @@ function pickVoice() {
 function cleanForSpeech(t) {
   return String(t)
     .replace(/https?:\/\/\S+/g, " ")
+    .replace(/^\s*[A-Za-z]+[,.!]?\s*/, "")
     .replace(/[*_#`>~|]/g, " ")
-    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, " ")
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B50}\u{FE0F}]/gu, " ")
+    .replace(/\n+/g, ". ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+/* تقسيم النص لجمل قصيرة عشان القراءة ما تتوقف */
+function chunkText(t, max) {
+  max = max || 140;
+  const sentences = t.split(/(?<=[.!؟?؛])\s+/);
+  const out = [];
+  let cur = "";
+  const push = s => { if (s && s.trim()) out.push(s.trim()); };
+  sentences.forEach(s => {
+    if (s.length > max) {
+      push(cur); cur = "";
+      let part = "";
+      s.split(/\s+/).forEach(w => {
+        if ((part + " " + w).length > max) { push(part); part = w; }
+        else part = part ? part + " " + w : w;
+      });
+      push(part);
+    } else if ((cur + " " + s).length > max) {
+      push(cur); cur = s;
+    } else {
+      cur = cur ? cur + " " + s : s;
+    }
+  });
+  push(cur);
+  return out;
+}
+
+function stopSpeaking() {
+  speakToken++;
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
 }
 
 function speak(text) {
   if (!("speechSynthesis" in window)) return;
   const t = cleanForSpeech(text);
   if (!t) return;
-  speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(t);
+  stopSpeaking();
+  const token = speakToken;
+  const chunks = chunkText(t);
   const p = pickVoice();
-  u.lang = "ar-SA";
-  if (p.voice) { u.voice = p.voice; u.lang = p.voice.lang; }
-  if (!p.matched) u.pitch = settings.gender === "female" ? 1.2 : 0.75;
-  u.rate = 0.95;
-  speechSynthesis.speak(u);
+  let i = 0;
+  const next = () => {
+    if (token !== speakToken || i >= chunks.length) return;
+    const u = new SpeechSynthesisUtterance(chunks[i++]);
+    u.lang = "ar-SA";
+    if (p.voice) { u.voice = p.voice; u.lang = p.voice.lang; }
+    if (!p.matched) u.pitch = settings.gender === "female" ? 1.2 : 0.75;
+    u.rate = 0.95;
+    u.onend = next;
+    u.onerror = next;
+    speechSynthesis.speak(u);
+  };
+  setTimeout(next, 100);
 }
 
 function refreshButtons() {
@@ -203,7 +248,7 @@ function refreshButtons() {
 function toggleSpeak() {
   settings.speak = !settings.speak;
   saveSettings(); refreshButtons();
-  if (!settings.speak && "speechSynthesis" in window) speechSynthesis.cancel();
+  if (!settings.speak) stopSpeaking();
 }
 function toggleGender() {
   settings.gender = settings.gender === "female" ? "male" : "female";
@@ -221,7 +266,7 @@ let rec = null, listening = false, recLang = "ar-SD";
 function toggleMic() {
   if (!SR) { alert("المتصفح ما بدعم الإدخال الصوتي. استخدم Chrome."); return; }
   if (listening && rec) { rec.stop(); return; }
-  if ("speechSynthesis" in window) speechSynthesis.cancel();
+  stopSpeaking();
   rec = new SR();
   rec.lang = recLang;
   rec.interimResults = false;
@@ -254,10 +299,23 @@ function addBubble(text, who) {
   return d;
 }
 
+function addAbout() {
+  const d = document.createElement("div");
+  d.className = "about";
+  d.appendChild(document.createTextNode("مساعد ذكي شخصي، قام ببنائه المطوّر إسماعيل أحمد إسماعيل"));
+  d.appendChild(document.createElement("br"));
+  const a = document.createElement("a");
+  a.href = "mailto:asmaylalrdy744@gmail.com";
+  a.textContent = "asmaylalrdy744@gmail.com";
+  d.appendChild(a);
+  chatEl.appendChild(d);
+}
+
 function render() {
   chatEl.innerHTML = "";
   if (messages.length === 0) {
     addBubble("السلام عليكم! أنا روزالين، رفيقتك الذكية. اضغط 🎤 وتكلم معاي، أو اضغط على أي رد عشان أقراه ليك. وأنا بتعلم منك وأنا بتكلم معاك، فما محتاج تقول لي تذكر.", "bot");
+    addAbout();
   }
   messages.forEach(m => addBubble(m.content, m.role === "user" ? "user" : "bot"));
 }
@@ -382,7 +440,7 @@ async function sendMsg() {
   const text = inputEl.value.trim();
   if (!text) return;
   inputEl.value = "";
-  if ("speechSynthesis" in window) speechSynthesis.cancel();
+  stopSpeaking();
 
   const mm = text.match(/^(تذكر|تذكّر)\s*[:：]?\s*([\s\S]+)/);
   if (mm && mm[2].trim()) {
@@ -530,7 +588,7 @@ function fire(r, late) {
 function stopAlarm() {
   clearInterval(alarmTimer);
   alarmEl.style.display = "none";
-  if ("speechSynthesis" in window) speechSynthesis.cancel();
+  stopSpeaking();
 }
 
 function checkReminders() {
