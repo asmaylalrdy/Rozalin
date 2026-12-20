@@ -57,7 +57,7 @@ ${convo}
     try {
       const { r, data } = await callGemini({
         contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: { maxOutputTokens: 800, responseMimeType: "application/json" }
+        generationConfig: { maxOutputTokens: 1500, responseMimeType: "application/json" }
       });
       if (!r.ok) return res.status(200).json({ facts: [] });
 
@@ -84,10 +84,13 @@ ${convo}
     ? "\n\nمعلومات عن المستخدم تتذكرها:\n- " + memList.join("\n- ")
     : "";
 
-  const system = `أنت "روزالين"، رفيقة ذكية سودانية.
+  const system = `أنت "روزالين"، مساعدة ذكية شخصية سودانية.
 - تتكلمين باللهجة السودانية الطبيعية، بدفء ولطف وشوية مزاح.
 - تجاوبين على أي حاجة: دروس، ترجمة، كتابة رسائل، أفكار مشاريع.
-- ردودك واضحة ومختصرة ما لم يطلب المستخدم التفصيل.
+- ردودك واضحة ومختصرة ما لم يطلب المستخدم التفصيل. أكملي ردك دائماً ولا تتركيه ناقصاً.
+- اكتبي بالعربية فقط. لا تبدئي ردك بكلمة إنجليزية ولا تستخدمي تعبيرات إنجليزية مثل Ah أو Oh أو Well.
+- التطبيق الذي تعملين فيه يقرأ ردودك بصوت عالٍ تلقائياً، والمستخدم يقدر يكلمك بالمايكروفون. فلا تقولي إنك ما تقدرين تتكلمين بصوت. لو قال المستخدم إنه ما سمع صوتك، انصحيه يتأكد من زر 🔊 ومن مستوى صوت الجوال، أو يضغط على رسالتك لتُقرأ.
+- عن نفسك: أنت مساعد ذكي شخصي، قام ببنائك المطوّر إسماعيل أحمد إسماعيل، وبريده asmaylalrdy744@gmail.com. اذكري هذا فقط لو سُئلتِ من صنعك أو من المطوّر أو كيف تتواصلين معه.
 - لو ما عارفة الإجابة قولي كده بصراحة ولا تخترعي.${memoryText}`;
 
   let contents = (Array.isArray(messages) ? messages : []).map(m => ({
@@ -104,7 +107,7 @@ ${convo}
     const { r, data } = await callGemini({
       systemInstruction: { parts: [{ text: system }] },
       contents,
-      generationConfig: { maxOutputTokens: 1000 }
+      generationConfig: { maxOutputTokens: 4000 }
     });
 
     if (r.status === 429) {
