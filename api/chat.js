@@ -56,7 +56,7 @@ module.exports = async function handler(req, res) {
             "x-goog-api-key": process.env.GEMINI_API_KEY
           },
           body: JSON.stringify({
-            contents: [{ role: "user", parts: [{ text: "بنبرة دافئة وهادئة: " + text }] }],
+            contents: [{ role: "user", parts: [{ text }] }],
             generationConfig: {
               responseModalities: ["AUDIO"],
               speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } }
