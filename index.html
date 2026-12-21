@@ -26,7 +26,8 @@
   .overlay { position:fixed; inset:0; background:rgba(0,0,0,.7); display:none; align-items:center; justify-content:center; z-index:10; padding:16px; }
   .card { background:#1a1f3a; border-radius:16px; padding:16px; width:100%; max-width:420px; max-height:90dvh; overflow-y:auto; display:flex; flex-direction:column; gap:10px; }
   .card h3 { margin:0; }
-  .card input[type=text], .card input[type=time] { padding:10px; border-radius:10px; border:none; background:#2b3160; color:#fff; font-size:16px; width:100%; }
+  .card h4 { margin:8px 0 0; font-size:15px; }
+  .card input[type=text], .card input[type=time], .card select { padding:10px; border-radius:10px; border:none; background:#2b3160; color:#fff; font-size:16px; width:100%; }
   .row { display:flex; gap:10px; align-items:center; }
   .main { border:none; background:#74c0fc; color:#000; border-radius:12px; padding:12px; font-weight:bold; font-size:16px; }
   .sub { border:1px solid #556; background:none; color:#ccd; border-radius:12px; padding:10px; font-size:14px; }
@@ -44,7 +45,7 @@
 <header>
   <h1>🌹 روزالين</h1>
   <div class="hbtns">
-    <button onclick="openPanel()" title="التذكيرات">⏰</button>
+    <button onclick="openPanel()" title="التذكيرات والإعدادات">⏰</button>
     <button id="btnSpeak" onclick="toggleSpeak()" title="القراءة التلقائية للردود القصيرة">🔇</button>
     <button id="btnGender" onclick="toggleGender()" title="نوع الصوت">👩</button>
     <button onclick="openMemory()" title="الذاكرة">🧠</button>
@@ -73,6 +74,18 @@
     <button class="sub" onclick="testVoice()">🔈 جرّب الصوت</button>
     <label><input type="checkbox" id="rWake" onchange="toggleWake()"> أبقِ الشاشة شغالة (يزيد فرصة وصول التنبيه)</label>
     <p class="note">التنبيه يشتغل والتطبيق مفتوح على الشاشة. لو أغلقت المتصفح أو قفل الجوال شاشته، ممكن ما يجي. وصوت التنبيه يستهلك من الحصة اليومية المجانية للصوت.</p>
+
+    <h4>🗣️ روزالين تبدأ الكلام معاك</h4>
+    <label><input type="checkbox" id="oGreet" onchange="saveOpts()"> تحييني بنفسها لما أفتح التطبيق</label>
+    <label><input type="checkbox" id="oVoice" onchange="saveOpts()"> تقرأ كلامها بصوت (تستهلك من الحصة المجانية)</label>
+    <label>لو سكتُّ وأنا في التطبيق، تكلمني بعد:
+      <select id="oIdle" onchange="saveOpts()">
+        <option value="0">لا تكلمني</option>
+        <option value="5">5 دقائق</option>
+        <option value="10">10 دقائق</option>
+        <option value="20">20 دقيقة</option>
+      </select>
+    </label>
     <button class="sub" onclick="closePanel()">إغلاق</button>
   </div>
 </div>
@@ -119,6 +132,9 @@ const rTimeEl = document.getElementById("rTime");
 const rDailyEl = document.getElementById("rDaily");
 const rListEl = document.getElementById("rList");
 const rWakeEl = document.getElementById("rWake");
+const oGreetEl = document.getElementById("oGreet");
+const oVoiceEl = document.getElementById("oVoice");
+const oIdleEl = document.getElementById("oIdle");
 const memPanelEl = document.getElementById("memPanel");
 const memListEl = document.getElementById("memList");
 const histPanelEl = document.getElementById("histPanel");
@@ -132,7 +148,7 @@ let memory = JSON.parse(localStorage.getItem("zoli_memory") || "[]");
 let reminders = JSON.parse(localStorage.getItem("rozalin_reminders") || "[]");
 let history = JSON.parse(localStorage.getItem("rozalin_history") || "[]");
 let settings = Object.assign(
-  { auto: false, gender: "female", wake: false, name: "" },
+  { auto: false, gender: "female", wake: false, name: "", greetOpen: true, greetVoice: false, idleMin: 0 },
   JSON.parse(localStorage.getItem("rozalin_settings") || "{}")
 );
 
@@ -144,9 +160,9 @@ function saveSettings() { localStorage.setItem("rozalin_settings", JSON.stringif
 function saveReminders() { localStorage.setItem("rozalin_reminders", JSON.stringify(reminders)); }
 function saveHistory() { localStorage.setItem("rozalin_history", JSON.stringify(history)); }
 
-/* كل مرة تفتح التطبيق: المحادثة القديمة تتحفظ في السجل، وتبدأ محادثة جديدة */
+/* كل مرة تفتح التطبيق: المحادثة القديمة تتحفظ في السجل (لو فيها كلام منك)، وتبدأ محادثة جديدة */
 function archiveCurrent() {
-  if (messages.length) {
+  if (messages.some(m => m.role === "user")) {
     history.unshift({ t: Date.now(), m: messages });
     history = history.slice(0, 30);
     saveHistory();
@@ -169,6 +185,7 @@ let audioCtx = null;
 let curSource = null;
 let speakToken = 0;
 let cloudWarned = false;
+let pendingGreet = null;
 
 function ensureAudio() {
   try {
@@ -177,6 +194,14 @@ function ensureAudio() {
   } catch (e) {}
 }
 document.addEventListener("pointerdown", ensureAudio);
+/* لو في تحية تنتظر صوت، نقرأها عند أول لمسة للشاشة */
+document.addEventListener("pointerdown", () => {
+  if (pendingGreet) {
+    const t = pendingGreet;
+    pendingGreet = null;
+    speak(t);
+  }
+});
 
 function stopSpeaking() {
   speakToken++;
@@ -363,6 +388,9 @@ function refreshButtons() {
   document.getElementById("btnSpeak").textContent = settings.auto ? "🔊" : "🔇";
   document.getElementById("btnGender").textContent = settings.gender === "female" ? "👩" : "👨";
   rWakeEl.checked = !!settings.wake;
+  oGreetEl.checked = !!settings.greetOpen;
+  oVoiceEl.checked = !!settings.greetVoice;
+  oIdleEl.value = String(settings.idleMin || 0);
 }
 function toggleSpeak() {
   settings.auto = !settings.auto;
@@ -377,6 +405,14 @@ function toggleGender() {
 }
 function testVoice() {
   speak((settings.name ? "يا " + settings.name + "، " : "") + "قوم للصلاة");
+}
+function saveOpts() {
+  settings.greetOpen = oGreetEl.checked;
+  settings.greetVoice = oVoiceEl.checked;
+  settings.idleMin = parseInt(oIdleEl.value, 10) || 0;
+  idleCount = 0;
+  lastActivity = Date.now();
+  saveSettings();
 }
 
 /* ---------------- الصوت: الإدخال ---------------- */
@@ -447,10 +483,16 @@ function addAbout() {
   chatEl.appendChild(d);
 }
 
+function canGreet() {
+  return settings.greetOpen && !!localStorage.getItem("zoli_code");
+}
+
 function render() {
   chatEl.innerHTML = "";
   if (messages.length === 0) {
-    addBubble("السلام عليكم! أنا روزالين، رفيقتك الذكية. اضغط 🎤 وتكلم معاي، ولو عايز تسمع ردي اضغط زر 🔊 استمع تحته. وأنا بتعلم منك وأنا بتكلم معاك، فما محتاج تقول لي تذكر.", "bot");
+    if (!canGreet()) {
+      addBubble("السلام عليكم! أنا روزالين، رفيقتك الذكية. اضغط 🎤 وتكلم معاي، ولو عايز تسمع ردي اضغط زر 🔊 استمع تحته. وأنا بتعلم منك وأنا بتكلم معاك، فما محتاج تقول لي تذكر.", "bot");
+    }
     addAbout();
   }
   messages.forEach(m => addBubble(m.content, m.role === "user" ? "user" : "bot"));
@@ -483,7 +525,110 @@ function newChat() {
   if (!messages.length) return;
   archiveCurrent();
   render();
+  startupGreeting();
 }
+
+/* ---------------- روزالين تبدأ الكلام ---------------- */
+let greetingBusy = false;
+let lastActivity = Date.now();
+let idleCount = 0;
+
+function partOfDay() {
+  const h = new Date().getHours();
+  if (h >= 5 && h < 12) return "الصباح";
+  if (h >= 12 && h < 15) return "الظهر";
+  if (h >= 15 && h < 18) return "العصر";
+  if (h >= 18 && h < 22) return "المساء";
+  return "الليل";
+}
+
+function localGreeting() {
+  const p = partOfDay();
+  const hello = p === "الصباح" ? "صباح الخير" : (p === "المساء" || p === "الليل") ? "مساء الخير" : "السلام عليكم";
+  return hello + (settings.name ? " يا " + settings.name : "") + "، كيفك؟ طمني عليك.";
+}
+
+function todaysReminders() {
+  const now = new Date();
+  const today = dateKey(now);
+  const out = [];
+  reminders.forEach(r => {
+    const t = atTime(r.daily ? today : r.date, r.time);
+    if ((r.daily || r.date === today) && t > now) out.push({ t, s: "الساعة " + r.time + ": " + r.text });
+  });
+  out.sort((a, b) => a.t - b.t);
+  return out.map(x => x.s);
+}
+
+async function proactive(kind) {
+  if (greetingBusy) return;
+  greetingBusy = true;
+  const bubble = addBubble("...", "bot");
+  let text = "";
+  try {
+    const code = localStorage.getItem("zoli_code");
+    if (!code) throw new Error("no code");
+    const now = new Date();
+    const res = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: "greet",
+        kind,
+        memory,
+        name: settings.name || "",
+        partOfDay: partOfDay(),
+        time: pad(now.getHours()) + ":" + pad(now.getMinutes()),
+        dayName: now.toLocaleDateString("ar", { weekday: "long" }),
+        reminders: todaysReminders(),
+        code
+      })
+    });
+    if (!res.ok) throw new Error("greet " + res.status);
+    const d = await res.json();
+    text = (d.reply || "").trim();
+    if (!text) throw new Error("empty");
+  } catch (e) {
+    text = kind === "open" ? localGreeting() : "";
+  }
+  if (!text) {
+    bubble.remove();
+    greetingBusy = false;
+    return;
+  }
+  setText(bubble, text);
+  messages.push({ role: "assistant", content: text });
+  save();
+  greetingBusy = false;
+  if (settings.greetVoice) {
+    if (kind === "open" && !(audioCtx && audioCtx.state === "running")) {
+      pendingGreet = text;
+      toast("المس الشاشة لتسمع روزالين 🔊", 4000);
+    } else {
+      speak(text);
+    }
+  }
+}
+
+function startupGreeting() {
+  if (canGreet()) proactive("open");
+}
+
+["pointerdown", "keydown"].forEach(ev => {
+  document.addEventListener(ev, () => { lastActivity = Date.now(); idleCount = 0; });
+});
+
+setInterval(() => {
+  const m = settings.idleMin;
+  if (!m || greetingBusy || document.visibilityState !== "visible") return;
+  if (!localStorage.getItem("zoli_code") || idleCount >= 3) return;
+  if (listening) return;
+  if (Date.now() - lastActivity >= m * 60000) {
+    idleCount++;
+    lastActivity = Date.now();
+    proactive("idle");
+  }
+}, 30000);
 
 /* ---------------- الذاكرة ---------------- */
 function openMemory() { memPanelEl.style.display = "flex"; renderMemory(); }
@@ -578,6 +723,9 @@ async function sendMsg() {
   inputEl.value = "";
   ensureAudio();
   stopSpeaking();
+  pendingGreet = null;
+  lastActivity = Date.now();
+  idleCount = 0;
 
   const mm = text.match(/^(تذكر|تذكّر)\s*[:：]?\s*([\s\S]+)/);
   if (mm && mm[2].trim()) {
@@ -776,6 +924,7 @@ refreshButtons();
 render();
 applyWake();
 checkReminders();
+startupGreeting();
 </script>
 </body>
 </html>
