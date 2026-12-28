@@ -71,13 +71,25 @@
     </div>
     <button class="main" onclick="addReminder()">إضافة تذكير</button>
     <div id="rList"></div>
-    <button class="sub" onclick="testVoice()">🔈 جرّب الصوت</button>
     <label><input type="checkbox" id="rWake" onchange="toggleWake()"> أبقِ الشاشة شغالة (يزيد فرصة وصول التنبيه)</label>
-    <p class="note">التنبيه يشتغل والتطبيق مفتوح على الشاشة. لو أغلقت المتصفح أو قفل الجوال شاشته، ممكن ما يجي. وصوت التنبيه يستهلك من الحصة اليومية المجانية للصوت.</p>
+    <p class="note">التنبيه يشتغل والتطبيق مفتوح على الشاشة. لو أغلقت المتصفح أو قفل الجوال شاشته، ممكن ما يجي.</p>
+
+    <h4>🎙️ مصدر الصوت</h4>
+    <label>المصدر:
+      <select id="oSrc" onchange="saveOpts()">
+        <option value="device">صوت الجوال (مجاني دائم)</option>
+        <option value="gemini">صوت Gemini (جودة أعلى، حصة يومية محدودة)</option>
+      </select>
+    </label>
+    <label>صوت الجوال:
+      <select id="oDevVoice" onchange="saveOpts()"></select>
+    </label>
+    <p class="note" id="voiceInfo"></p>
+    <button class="sub" onclick="testVoice()">🔈 جرّب الصوت</button>
 
     <h4>🗣️ روزالين تبدأ الكلام معاك</h4>
     <label><input type="checkbox" id="oGreet" onchange="saveOpts()"> تحييني بنفسها لما أفتح التطبيق</label>
-    <label><input type="checkbox" id="oVoice" onchange="saveOpts()"> تقرأ كلامها بصوت (تستهلك من الحصة المجانية)</label>
+    <label><input type="checkbox" id="oVoice" onchange="saveOpts()"> تقرأ كلامها بصوت</label>
     <label>لو سكتُّ وأنا في التطبيق، تكلمني بعد:
       <select id="oIdle" onchange="saveOpts()">
         <option value="0">لا تكلمني</option>
@@ -135,6 +147,9 @@ const rWakeEl = document.getElementById("rWake");
 const oGreetEl = document.getElementById("oGreet");
 const oVoiceEl = document.getElementById("oVoice");
 const oIdleEl = document.getElementById("oIdle");
+const oSrcEl = document.getElementById("oSrc");
+const oDevVoiceEl = document.getElementById("oDevVoice");
+const voiceInfoEl = document.getElementById("voiceInfo");
 const memPanelEl = document.getElementById("memPanel");
 const memListEl = document.getElementById("memList");
 const histPanelEl = document.getElementById("histPanel");
@@ -148,7 +163,11 @@ let memory = JSON.parse(localStorage.getItem("zoli_memory") || "[]");
 let reminders = JSON.parse(localStorage.getItem("rozalin_reminders") || "[]");
 let history = JSON.parse(localStorage.getItem("rozalin_history") || "[]");
 let settings = Object.assign(
-  { auto: false, gender: "female", wake: false, name: "", greetOpen: true, greetVoice: false, idleMin: 0 },
+  {
+    auto: false, gender: "female", wake: false, name: "",
+    greetOpen: true, greetVoice: false, idleMin: 0,
+    voiceSrc: "device", deviceVoice: ""
+  },
   JSON.parse(localStorage.getItem("rozalin_settings") || "{}")
 );
 
@@ -265,17 +284,49 @@ function playBuffer(buf) {
   });
 }
 
-/* ---------------- الصوت: صوت الجوال (احتياطي) ---------------- */
+/* ---------------- الصوت: صوت الجوال ---------------- */
 let voices = [];
 function loadVoices() { voices = ("speechSynthesis" in window) ? speechSynthesis.getVoices() : []; }
-if ("speechSynthesis" in window) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
+
+function arabicVoices() {
+  return voices.filter(v => (v.lang || "").toLowerCase().startsWith("ar"));
+}
+
+function populateVoices() {
+  loadVoices();
+  const ar = arabicVoices();
+  oDevVoiceEl.innerHTML = "";
+  const auto = document.createElement("option");
+  auto.value = "";
+  auto.textContent = "تلقائي";
+  oDevVoiceEl.appendChild(auto);
+  ar.forEach(v => {
+    const o = document.createElement("option");
+    o.value = v.name;
+    o.textContent = v.name + " (" + v.lang + ")";
+    oDevVoiceEl.appendChild(o);
+  });
+  oDevVoiceEl.value = settings.deviceVoice || "";
+  voiceInfoEl.textContent = ar.length
+    ? "أصوات عربية في جوالك: " + ar.length
+    : "ما لقيت صوت عربي في جوالك الآن. سيُستخدم صوت Gemini بدلاً منه.";
+}
+
+if ("speechSynthesis" in window) {
+  loadVoices();
+  speechSynthesis.onvoiceschanged = () => { loadVoices(); populateVoices(); };
+}
 
 const FEMALE_RE = /female|hoda|zariyah|salma|laila|layla|amina|fatima|noura|sana|mariam|maryam|zira|woman|أنثى|امرأة/i;
 const MALE_RE = /\bmale\b|naayf|shakir|hamed|maged|majed|tarik|tariq|رجل|ذكر/i;
 
 function pickVoice() {
-  const ar = voices.filter(v => (v.lang || "").toLowerCase().startsWith("ar"));
+  const ar = arabicVoices();
   if (!ar.length) return { voice: null, matched: false };
+  if (settings.deviceVoice) {
+    const chosen = ar.find(v => v.name === settings.deviceVoice);
+    if (chosen) return { voice: chosen, matched: true };
+  }
   const re = settings.gender === "female" ? FEMALE_RE : MALE_RE;
   const found = ar.find(v => re.test(v.name));
   return found ? { voice: found, matched: true } : { voice: ar[0], matched: false };
@@ -340,21 +391,17 @@ function deviceSpeak(text) {
   setTimeout(next, 100);
 }
 
-/* ---------------- الصوت: الدالة الرئيسية ---------------- */
+/* ---------------- الصوت: الدالة الرئيسية (سلسلة احتياطية) ---------------- */
 function explainError(e) {
   const st = e && e.status;
-  if (st === 429) return "خلص حد الصوت المجاني لليوم. يتجدد حوالي الساعة 10 صباحاً بتوقيت السودان.";
+  if (st === 429) return "خلص حد صوت Gemini المجاني لليوم. يتجدد حوالي الساعة 10 صباحاً بتوقيت السودان.";
   if (st === 401) return "اكتب رمز الدخول أولاً (أرسل أي رسالة).";
-  return "تعذر الصوت: " + ((e && e.message) || "سبب غير معروف");
+  return "تعذر صوت Gemini: " + ((e && e.message) || "سبب غير معروف");
 }
 
-async function speak(text) {
-  const t = cleanForSpeech(text);
-  if (!t || !/[\p{L}\p{N}]/u.test(t)) return;
-  stopSpeaking();
-  const token = speakToken;
-  ensureAudio();
-  const chunks = chunkText(t, 500);
+/* يرجع النص المتبقي لو فشل الصوت في النص، أو نص فاضي لو خلص */
+async function cloudSpeak(text, token) {
+  const chunks = chunkText(text, 500);
   let nextP = fetchTTS(chunks[0]);
   nextP.catch(() => {});
   for (let i = 0; i < chunks.length; i++) {
@@ -362,26 +409,44 @@ async function speak(text) {
     try {
       audio = await nextP;
     } catch (e) {
-      if (token !== speakToken) return;
-      if (pickVoice().voice) {
-        if (!cloudWarned) { cloudWarned = true; toast(explainError(e) + " استخدمت صوت الجوال.", 6000); }
-        deviceSpeak(chunks.slice(i).join(" "));
-      } else {
-        toast(explainError(e), 7000);
-      }
-      return;
+      if (token !== speakToken) return "";
+      if (!cloudWarned) { cloudWarned = true; toast(explainError(e), 5000); }
+      return chunks.slice(i).join(" ");
     }
-    if (token !== speakToken) return;
+    if (token !== speakToken) return "";
     nextP = null;
     try {
       await playBuffer(pcmToBuffer(audio));
-    } catch (er) { return; }
-    if (token !== speakToken) return;
+    } catch (er) { return ""; }
+    if (token !== speakToken) return "";
     if (i + 1 < chunks.length) {
       nextP = fetchTTS(chunks[i + 1]);
       nextP.catch(() => {});
     }
   }
+  return "";
+}
+
+/* يرجع false فقط لو فشلت كل المصادر */
+async function speak(text) {
+  const t = cleanForSpeech(text);
+  if (!t || !/[\p{L}\p{N}]/u.test(t)) return true;
+  stopSpeaking();
+  const token = speakToken;
+  ensureAudio();
+  const order = settings.voiceSrc === "gemini" ? ["cloud", "device"] : ["device", "cloud"];
+  let rest = t;
+  for (const src of order) {
+    if (token !== speakToken) return true;
+    if (src === "device") {
+      if (pickVoice().voice) { deviceSpeak(rest); return true; }
+    } else {
+      rest = await cloudSpeak(rest, token);
+      if (!rest) return true;
+    }
+  }
+  toast("تعذر تشغيل الصوت الآن. اضغط 🔄 أعد المحاولة تحت الرسالة.", 5000);
+  return false;
 }
 
 function refreshButtons() {
@@ -391,12 +456,19 @@ function refreshButtons() {
   oGreetEl.checked = !!settings.greetOpen;
   oVoiceEl.checked = !!settings.greetVoice;
   oIdleEl.value = String(settings.idleMin || 0);
+  oSrcEl.value = settings.voiceSrc || "device";
 }
 function toggleSpeak() {
   settings.auto = !settings.auto;
   saveSettings(); refreshButtons();
   if (!settings.auto) stopSpeaking();
-  toast(settings.auto ? "القراءة التلقائية للردود القصيرة: شغالة (تستهلك من الحصة المجانية)" : "القراءة التلقائية: موقوفة. اضغط 🔊 استمع تحت أي رد.", 3500);
+  const free = settings.voiceSrc !== "gemini";
+  toast(
+    settings.auto
+      ? "القراءة التلقائية للردود القصيرة: شغالة" + (free ? " (مجاناً بصوت الجوال)" : " (تستهلك من حصة Gemini)")
+      : "القراءة التلقائية: موقوفة. اضغط 🔊 استمع تحت أي رد.",
+    3500
+  );
 }
 function toggleGender() {
   settings.gender = settings.gender === "female" ? "male" : "female";
@@ -410,6 +482,8 @@ function saveOpts() {
   settings.greetOpen = oGreetEl.checked;
   settings.greetVoice = oVoiceEl.checked;
   settings.idleMin = parseInt(oIdleEl.value, 10) || 0;
+  settings.voiceSrc = oSrcEl.value;
+  settings.deviceVoice = oDevVoiceEl.value;
   idleCount = 0;
   lastActivity = Date.now();
   saveSettings();
@@ -457,7 +531,11 @@ function addBubble(text, who) {
     const b = document.createElement("button");
     b.className = "play";
     b.textContent = "🔊 استمع";
-    b.onclick = e => { e.stopPropagation(); speak(s.textContent); };
+    b.onclick = async e => {
+      e.stopPropagation();
+      const ok = await speak(s.textContent);
+      b.textContent = ok === false ? "🔄 أعد المحاولة" : "🔊 استمع";
+    };
     d.appendChild(b);
   }
   chatEl.appendChild(d);
@@ -750,6 +828,7 @@ async function sendMsg() {
   save();
   addBubble(text, "user");
   const wait = addBubble("...", "bot");
+  let serverMsg = "";
 
   try {
     const res = await fetch("/api/chat", {
@@ -769,14 +848,15 @@ async function sendMsg() {
       save();
       return;
     }
-    if (!res.ok) throw new Error(data.error || "خطأ");
+    if (!res.ok) { serverMsg = data.error || ""; throw new Error(serverMsg || "خطأ"); }
     setText(wait, data.reply);
     messages.push({ role: "assistant", content: data.reply });
     save();
+    if (data.provider && data.provider !== "gemini") toast("الرد جاء من " + data.provider + " (احتياطي)", 3000);
     if (settings.auto && data.reply.length <= AUTO_MAX) speak(data.reply);
     learn(text, data.reply);
   } catch (e) {
-    setText(wait, "ما قدرت أتصل. اتأكد من النت وحاول تاني.");
+    setText(wait, serverMsg || "ما قدرت أتصل. اتأكد من النت وحاول تاني.");
     messages.pop();
     save();
   }
@@ -793,7 +873,7 @@ function atTime(key, hhmm) {
   return new Date(y, m - 1, d, h, mi, 0, 0);
 }
 
-function openPanel() { panelEl.style.display = "flex"; renderReminders(); refreshButtons(); }
+function openPanel() { panelEl.style.display = "flex"; renderReminders(); refreshButtons(); populateVoices(); }
 function closePanel() { panelEl.style.display = "none"; }
 
 function askNotify() {
