@@ -9,30 +9,140 @@ module.exports = async function handler(req, res) {
     return res.status(401).json({ error: "رمز الدخول غلط" });
   }
 
-  if (!process.env.GEMINI_API_KEY) {
-    return res.status(500).json({ error: "مفتاح Gemini غير موجود في فيرسل" });
+  const geminiKey = process.env.GEMINI_API_KEY;
+  const geminiModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+
+  async function fetchT(url, opts, ms) {
+    const ac = new AbortController();
+    const t = setTimeout(() => ac.abort(), ms || 20000);
+    try {
+      return await fetch(url, Object.assign({}, opts, { signal: ac.signal }));
+    } finally {
+      clearTimeout(t);
+    }
   }
 
-  const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-
-  async function callGemini(body) {
-    const r = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": process.env.GEMINI_API_KEY
+  /* ---------- مزودو النص (سلسلة احتياطية) ---------- */
+  async function geminiText(o) {
+    const body = {
+      contents: o.contents,
+      generationConfig: { maxOutputTokens: o.maxTokens }
+    };
+    if (o.system) body.systemInstruction = { parts: [{ text: o.system }] };
+    if (o.json) body.generationConfig.responseMimeType = "application/json";
+    const r = await fetchT(
+      `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey },
+        body: JSON.stringify(body)
       },
-      body: JSON.stringify(body)
-    });
+      25000
+    );
     const data = await r.json();
-    return { r, data };
+    if (!r.ok) {
+      const e = new Error((data.error && data.error.message) || ("خطأ " + r.status));
+      e.status = r.status;
+      throw e;
+    }
+    const parts = (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || [];
+    return parts.map(p => p.text || "").join("");
+  }
+
+  async function openaiText(endpoint, key, modelName, o) {
+    const msgs = [];
+    if (o.system) msgs.push({ role: "system", content: o.system });
+    o.contents.forEach(c => {
+      msgs.push({
+        role: c.role === "model" ? "assistant" : "user",
+        content: c.parts.map(p => p.text || "").join("")
+      });
+    });
+    const r = await fetchT(
+      endpoint,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + key },
+        body: JSON.stringify({ model: modelName, messages: msgs, max_tokens: o.maxTokens })
+      },
+      25000
+    );
+    const data = await r.json();
+    if (!r.ok) {
+      const e = new Error((data.error && data.error.message) || ("خطأ " + r.status));
+      e.status = r.status;
+      throw e;
+    }
+    return (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "";
+  }
+
+  const providers = [];
+  if (geminiKey) {
+    providers.push({ name: "gemini", run: o => geminiText(o) });
+  }
+  if (process.env.DEEPSEEK_API_KEY) {
+    providers.push({
+      name: "deepseek",
+      run: o => openaiText(
+        "https://api.deepseek.com/chat/completions",
+        process.env.DEEPSEEK_API_KEY,
+        process.env.DEEPSEEK_MODEL || "deepseek-chat",
+        o
+      )
+    });
+  }
+  if (process.env.GROQ_API_KEY) {
+    providers.push({
+      name: "groq",
+      run: o => openaiText(
+        "https://api.groq.com/openai/v1/chat/completions",
+        process.env.GROQ_API_KEY,
+        process.env.GROQ_MODEL || "llama-3.3-70b-versatile",
+        o
+      )
+    });
+  }
+  if (process.env.OPENROUTER_API_KEY) {
+    providers.push({
+      name: "openrouter",
+      run: o => openaiText(
+        "https://openrouter.ai/api/v1/chat/completions",
+        process.env.OPENROUTER_API_KEY,
+        process.env.OPENROUTER_MODEL || "openrouter/free",
+        o
+      )
+    });
+  }
+
+  async function aiText(o) {
+    let lastErr = null;
+    let all429 = true;
+    for (const p of providers) {
+      try {
+        const text = await p.run(o);
+        if (text && text.trim()) return { text: text.trim(), provider: p.name };
+        lastErr = new Error("الرد جاء فاضي");
+        all429 = false;
+      } catch (e) {
+        lastErr = e;
+        if (e.status !== 429) all429 = false;
+      }
+    }
+    const err = lastErr || new Error("لا يوجد مزود ذكاء اصطناعي. أضف مفتاحاً في فيرسل.");
+    err.status = (lastErr && all429) ? 429 : 500;
+    throw err;
+  }
+
+  function failText(err) {
+    if (err && err.status === 429) return "وصلنا الحد المجاني عند كل المزودين حالياً. جرّب بعد شوية.";
+    return (err && err.message) || "خطأ من الخدمة";
   }
 
   const memList = Array.isArray(memory) ? memory.filter(x => typeof x === "string" && x.trim()) : [];
 
   /* ---------- وضع الصوت (Gemini TTS) ---------- */
   if (mode === "tts") {
+    if (!geminiKey) return res.status(500).json({ error: "مفتاح Gemini غير موجود في فيرسل" });
     const text = String((req.body || {}).text || "").trim().slice(0, 600);
     if (!text) return res.status(400).json({ error: "ما في نص" });
     const voice = (req.body || {}).gender === "male" ? "Charon" : "Kore";
@@ -49,20 +159,21 @@ module.exports = async function handler(req, res) {
     let got429 = false;
     for (const m of candidates) {
       try {
-        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": process.env.GEMINI_API_KEY
+        const r = await fetchT(
+          `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey },
+            body: JSON.stringify({
+              contents: [{ role: "user", parts: [{ text }] }],
+              generationConfig: {
+                responseModalities: ["AUDIO"],
+                speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } }
+              }
+            })
           },
-          body: JSON.stringify({
-            contents: [{ role: "user", parts: [{ text }] }],
-            generationConfig: {
-              responseModalities: ["AUDIO"],
-              speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } }
-            }
-          })
-        });
+          25000
+        );
         const data = await r.json();
         if (r.status === 429) {
           got429 = true;
@@ -126,22 +237,13 @@ ${facts}
 - اكتبي نص الرسالة فقط بدون أي مقدمة أو شرح.`;
 
     try {
-      const { r, data } = await callGemini({
+      const out = await aiText({
         contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: { maxOutputTokens: 1500 }
+        maxTokens: 1500
       });
-      if (r.status === 429) {
-        return res.status(429).json({ error: "وصلنا الحد المجاني حالياً" });
-      }
-      if (!r.ok) {
-        return res.status(500).json({ error: data.error?.message || "خطأ من الخدمة" });
-      }
-      const parts = data.candidates?.[0]?.content?.parts || [];
-      const reply = parts.map(p => p.text || "").join("").trim();
-      if (!reply) return res.status(500).json({ error: "الرد جاء فاضي" });
-      return res.status(200).json({ reply });
+      return res.status(200).json({ reply: out.text, provider: out.provider });
     } catch (e) {
-      return res.status(500).json({ error: "خطأ في الخادم" });
+      return res.status(e.status === 429 ? 429 : 500).json({ error: failText(e) });
     }
   }
 
@@ -169,15 +271,15 @@ ${convo}
 - أعد JSON فقط بهذا الشكل: {"facts":["..."]} ولو ما في جديد: {"facts":[]}`;
 
     try {
-      const { r, data } = await callGemini({
+      const out = await aiText({
         contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: { maxOutputTokens: 1500, responseMimeType: "application/json" }
+        maxTokens: 1500,
+        json: true
       });
-      if (!r.ok) return res.status(200).json({ facts: [] });
-
-      const parts = data.candidates?.[0]?.content?.parts || [];
-      let text = parts.map(p => p.text || "").join("").trim();
-      text = text.replace(/```json|```/g, "").trim();
+      let text = out.text.replace(/```json|```/g, "").trim();
+      const a = text.indexOf("{");
+      const z = text.lastIndexOf("}");
+      if (a >= 0 && z > a) text = text.slice(a, z + 1);
       let facts = [];
       try {
         const parsed = JSON.parse(text);
@@ -203,7 +305,7 @@ ${convo}
 - تجاوبين على أي حاجة: دروس، ترجمة، كتابة رسائل، أفكار مشاريع.
 - ردودك واضحة ومختصرة ما لم يطلب المستخدم التفصيل. أكملي ردك دائماً ولا تتركيه ناقصاً.
 - اكتبي بالعربية فقط. لا تبدئي ردك بكلمة إنجليزية ولا تستخدمي تعبيرات إنجليزية مثل Ah أو Oh أو Well.
-- التطبيق الذي تعملين فيه تحت كل رسالة منك فيه زر "🔊 استمع" يضغط عليه المستخدم ليسمع الرسالة بصوت. والمستخدم يقدر يكلمك بالمايكروفون. وأنت أحياناً تبدئين الكلام بنفسك (تحية عند فتح التطبيق)، فلو رد عليك المستخدم على رسالتك الأولى فاعتبريها رسالتك. فلا تقولي إنك ما تقدرين تتكلمين بصوت. لو قال المستخدم إنه ما سمع صوتك، قولي له يضغط على زر "🔊 استمع" أسفل رسالتك. وأحياناً يتوقف الصوت لأن الحد اليومي المجاني انتهى، فيجرّب لاحقاً.
+- التطبيق الذي تعملين فيه تحت كل رسالة منك فيه زر "🔊 استمع" يضغط عليه المستخدم ليسمع الرسالة بصوت. والمستخدم يقدر يكلمك بالمايكروفون. وأنت أحياناً تبدئين الكلام بنفسك (تحية عند فتح التطبيق)، فلو رد عليك المستخدم على رسالتك الأولى فاعتبريها رسالتك. فلا تقولي إنك ما تقدرين تتكلمين بصوت. لو قال المستخدم إنه ما سمع صوتك، قولي له يضغط على زر "🔊 استمع" أسفل رسالتك.
 - عن نفسك: أنت مساعد ذكي شخصي، قام ببنائك المطوّر إسماعيل أحمد إسماعيل، وبريده asmaylalrdy744@gmail.com. اذكري هذا فقط لو سُئلتِ من صنعك أو من المطوّر أو كيف تتواصلين معه.
 - لو ما عارفة الإجابة قولي كده بصراحة ولا تخترعي.${memoryText}`;
 
@@ -220,27 +322,9 @@ ${convo}
   }
 
   try {
-    const { r, data } = await callGemini({
-      systemInstruction: { parts: [{ text: system }] },
-      contents,
-      generationConfig: { maxOutputTokens: 4000 }
-    });
-
-    if (r.status === 429) {
-      return res.status(429).json({ error: "وصلنا الحد المجاني حالياً. جرّب بعد شوية." });
-    }
-    if (!r.ok) {
-      return res.status(500).json({ error: data.error?.message || "خطأ من الخدمة" });
-    }
-
-    const parts = data.candidates?.[0]?.content?.parts || [];
-    const reply = parts.map(p => p.text || "").join("").trim();
-
-    if (!reply) {
-      return res.status(500).json({ error: "الرد جاء فاضي. جرّب صياغة تانية." });
-    }
-    return res.status(200).json({ reply });
+    const out = await aiText({ system, contents, maxTokens: 4000 });
+    return res.status(200).json({ reply: out.text, provider: out.provider });
   } catch (e) {
-    return res.status(500).json({ error: "خطأ في الخادم" });
+    return res.status(e.status === 429 ? 429 : 500).json({ error: failText(e) });
   }
 };
