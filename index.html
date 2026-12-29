@@ -4,6 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>روزالين</title>
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#1a1f3a">
+<link rel="icon" type="image/png" href="/api/icon?size=64">
+<link rel="apple-touch-icon" href="/api/icon?size=180">
 <style>
   * { box-sizing: border-box; }
   body { margin:0; font-family: sans-serif; background:#0f1220; color:#fff; height:100dvh; display:flex; flex-direction:column; }
@@ -64,6 +68,7 @@
 <div id="panel" class="overlay">
   <div class="card">
     <h3>⏰ التذكيرات</h3>
+    <p class="note">تقدر تقول لروزالين مباشرة: "نبهني الساعة 5 للصلاة" أو "بعد نص ساعة ذكرني بالدواء".</p>
     <input type="text" id="rText" placeholder="مثال: قوم للصلاة">
     <div class="row">
       <input type="time" id="rTime">
@@ -73,6 +78,10 @@
     <div id="rList"></div>
     <label><input type="checkbox" id="rWake" onchange="toggleWake()"> أبقِ الشاشة شغالة (يزيد فرصة وصول التنبيه)</label>
     <p class="note">التنبيه يشتغل والتطبيق مفتوح على الشاشة. لو أغلقت المتصفح أو قفل الجوال شاشته، ممكن ما يجي.</p>
+
+    <h4>📲 تثبيت التطبيق</h4>
+    <button class="sub" id="installBtn" style="display:none" onclick="installApp()">📲 ثبّت روزالين على الشاشة</button>
+    <p class="note" id="installNote">من قائمة Chrome (⋮) اختر "تثبيت التطبيق" وليس "إضافة إلى الشاشة الرئيسية".</p>
 
     <h4>🎙️ مصدر الصوت</h4>
     <label>المصدر:
@@ -150,6 +159,8 @@ const oIdleEl = document.getElementById("oIdle");
 const oSrcEl = document.getElementById("oSrc");
 const oDevVoiceEl = document.getElementById("oDevVoice");
 const voiceInfoEl = document.getElementById("voiceInfo");
+const installBtnEl = document.getElementById("installBtn");
+const installNoteEl = document.getElementById("installNote");
 const memPanelEl = document.getElementById("memPanel");
 const memListEl = document.getElementById("memList");
 const histPanelEl = document.getElementById("histPanel");
@@ -197,6 +208,34 @@ function toast(t, ms) {
   toastEl.style.display = "block";
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { toastEl.style.display = "none"; }, ms || 2800);
+}
+
+/* ---------------- تثبيت التطبيق ---------------- */
+let deferredInstall = null;
+window.addEventListener("beforeinstallprompt", e => {
+  e.preventDefault();
+  deferredInstall = e;
+  installBtnEl.style.display = "block";
+});
+window.addEventListener("appinstalled", () => {
+  deferredInstall = null;
+  installBtnEl.style.display = "none";
+  toast("تم تثبيت روزالين ✅", 3500);
+});
+async function installApp() {
+  if (!deferredInstall) return;
+  deferredInstall.prompt();
+  try { await deferredInstall.userChoice; } catch (e) {}
+  deferredInstall = null;
+  installBtnEl.style.display = "none";
+}
+if (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) {
+  installNoteEl.textContent = "التطبيق مثبّت ويعمل بشكل مستقل ✅";
+}
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  });
 }
 
 /* ---------------- الصوت: تشغيل الصوت ---------------- */
@@ -569,7 +608,7 @@ function render() {
   chatEl.innerHTML = "";
   if (messages.length === 0) {
     if (!canGreet()) {
-      addBubble("السلام عليكم! أنا روزالين، رفيقتك الذكية. اضغط 🎤 وتكلم معاي، ولو عايز تسمع ردي اضغط زر 🔊 استمع تحته. وأنا بتعلم منك وأنا بتكلم معاك، فما محتاج تقول لي تذكر.", "bot");
+      addBubble("السلام عليكم! أنا روزالين، رفيقتك الذكية. اضغط 🎤 وتكلم معاي، ولو عايز تسمع ردي اضغط زر 🔊 استمع تحته. وقول لي مثلاً: نبهني الساعة 5 للصلاة، وأنا بضبطها ليك.", "bot");
     }
     addAbout();
   }
@@ -794,6 +833,105 @@ function histBack() {
   });
 }
 
+/* ---------------- ضبط التذكير بالكلام ---------------- */
+const REMIND_RE = /نبه(ني|نا)|ذكر(ني|نا)|صحيني|فكر(ني|نا)|منبه|تنبيه|تذكير|ايقظني|أيقظني|قومني|اضبط/;
+let pendingReminder = null;
+
+function fmt12(hhmm) {
+  const p = hhmm.split(":").map(Number);
+  const h12 = p[0] % 12 || 12;
+  return h12 + ":" + pad(p[1]) + " " + (p[0] < 12 ? "صباحاً" : "مساءً");
+}
+
+function dayWord(date, daily) {
+  if (daily) return "كل يوم";
+  const today = dateKey(new Date());
+  if (date === today) return "اليوم";
+  const tm = new Date();
+  tm.setDate(tm.getDate() + 1);
+  if (date === dateKey(tm)) return "بكرة";
+  return "يوم " + date;
+}
+
+function resolveWhen(it) {
+  const now = new Date();
+  if (typeof it.in_minutes === "number" && it.in_minutes > 0 && it.in_minutes <= 10080) {
+    const t = new Date(now.getTime() + it.in_minutes * 60000);
+    return { date: dateKey(t), time: pad(t.getHours()) + ":" + pad(t.getMinutes()), daily: false };
+  }
+  if (typeof it.time === "string" && /^\d{1,2}:\d{2}$/.test(it.time)) {
+    const parts = it.time.split(":").map(Number);
+    const h = parts[0], m = parts[1];
+    if (h > 23 || m > 59) return null;
+    const daily = !!it.daily;
+    if (typeof it.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(it.date)) {
+      return { date: it.date, time: pad(h) + ":" + pad(m), daily };
+    }
+    const cands = (it.ambiguous && h >= 1 && h <= 12) ? [h % 12, (h % 12) + 12] : [h];
+    let best = null;
+    cands.forEach(ch => {
+      let t = atTime(dateKey(now), pad(ch) + ":" + pad(m));
+      if (t <= now) t = new Date(t.getTime() + 86400000);
+      if (!best || t < best) best = t;
+    });
+    return { date: dateKey(best), time: pad(best.getHours()) + ":" + pad(best.getMinutes()), daily };
+  }
+  return null;
+}
+
+/* يرجع نص الرد لو تعامل مع الأمر، أو null لو ما كان أمر تذكير */
+async function tryReminder(text, code) {
+  const pend = pendingReminder;
+  pendingReminder = null;
+  const now = new Date();
+  let it = null;
+  try {
+    const res = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: "intent",
+        text,
+        pendingText: pend ? pend.text : "",
+        now: dateKey(now) + " " + pad(now.getHours()) + ":" + pad(now.getMinutes()),
+        weekday: now.toLocaleDateString("ar", { weekday: "long" }),
+        code
+      })
+    });
+    if (!res.ok) return null;
+    const d = await res.json();
+    it = d.intent;
+  } catch (e) {
+    return null;
+  }
+  if (!it || typeof it !== "object") return null;
+
+  if (it.action === "cancel") {
+    return pend ? "تمام، لغيت الطلب." : null;
+  }
+
+  if (it.action === "need_time") {
+    pendingReminder = { text: (it.text && it.text !== "تذكير" ? it.text : "") || (pend ? pend.text : "") };
+    return "تمام، الساعة كم أنبهك؟";
+  }
+
+  if (it.action === "reminder") {
+    const rText = ((it.text && it.text.trim()) || (pend && pend.text) || "تذكير").slice(0, 100);
+    const when = resolveWhen(it);
+    if (!when) {
+      pendingReminder = { text: rText === "تذكير" ? "" : rText };
+      return "الساعة كم أنبهك؟";
+    }
+    reminders.push({ id: Date.now(), text: rText, time: when.time, daily: when.daily, date: when.date, last: "" });
+    saveReminders();
+    renderReminders();
+    askNotify();
+    return "تمام" + (settings.name ? " يا " + settings.name : "") + "، بنبهك " + dayWord(when.date, when.daily) + " الساعة " + fmt12(when.time) + ": " + rText + " ⏰\nخلّي التطبيق مفتوح وقت التنبيه.";
+  }
+
+  return null;
+}
+
 /* ---------------- إرسال الرسالة ---------------- */
 async function sendMsg() {
   const text = inputEl.value.trim();
@@ -829,6 +967,18 @@ async function sendMsg() {
   addBubble(text, "user");
   const wait = addBubble("...", "bot");
   let serverMsg = "";
+
+  const normalized = text.replace(/[\u064B-\u065F\u0670]/g, "");
+  if (REMIND_RE.test(normalized) || pendingReminder) {
+    const answer = await tryReminder(text, code);
+    if (answer) {
+      setText(wait, answer);
+      messages.push({ role: "assistant", content: answer });
+      save();
+      if (settings.auto) speak(answer);
+      return;
+    }
+  }
 
   try {
     const res = await fetch("/api/chat", {
