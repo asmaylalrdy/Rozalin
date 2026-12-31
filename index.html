@@ -77,7 +77,7 @@
     <button class="main" onclick="addReminder()">إضافة تذكير</button>
     <div id="rList"></div>
     <label><input type="checkbox" id="rWake" onchange="toggleWake()"> أبقِ الشاشة شغالة (يزيد فرصة وصول التنبيه)</label>
-    <p class="note">التنبيه يشتغل والتطبيق مفتوح على الشاشة. لو أغلقت المتصفح أو قفل الجوال شاشته، ممكن ما يجي.</p>
+    <p class="note" id="reminderNote">التنبيه يشتغل والتطبيق مفتوح على الشاشة. لو أغلقت المتصفح أو قفل الجوال شاشته، ممكن ما يجي.</p>
 
     <h4>📲 تثبيت التطبيق</h4>
     <button class="sub" id="installBtn" style="display:none" onclick="installApp()">📲 ثبّت روزالين على الشاشة</button>
@@ -107,6 +107,12 @@
         <option value="20">20 دقيقة</option>
       </select>
     </label>
+
+    <h4>💾 نسخ احتياطي لبياناتي</h4>
+    <p class="note">لنقل ذاكرتك وتذكيراتك وإعداداتك من مكان لمكان (مثلاً من Chrome إلى التطبيق). رمز الدخول لا يُنسخ.</p>
+    <button class="sub" onclick="exportData()">📤 نسخ بياناتي</button>
+    <button class="sub" onclick="importData()">📥 استعادة بياناتي</button>
+
     <button class="sub" onclick="closePanel()">إغلاق</button>
   </div>
 </div>
@@ -142,6 +148,12 @@
 /* الردود الأقصر من هذا العدد (حروف) تُقرأ تلقائياً لو فعّلت القراءة التلقائية. */
 const AUTO_MAX = 220;
 
+/* هل نحن داخل تطبيق أندرويد الأصلي؟ */
+const HAS_NATIVE = typeof window.Android !== "undefined";
+function nativeTts() {
+  try { return HAS_NATIVE && Android.hasArabicTts(); } catch (e) { return false; }
+}
+
 const chatEl = document.getElementById("chat");
 const inputEl = document.getElementById("input");
 const micBtn = document.getElementById("mic");
@@ -161,6 +173,7 @@ const oDevVoiceEl = document.getElementById("oDevVoice");
 const voiceInfoEl = document.getElementById("voiceInfo");
 const installBtnEl = document.getElementById("installBtn");
 const installNoteEl = document.getElementById("installNote");
+const reminderNoteEl = document.getElementById("reminderNote");
 const memPanelEl = document.getElementById("memPanel");
 const memListEl = document.getElementById("memList");
 const histPanelEl = document.getElementById("histPanel");
@@ -215,7 +228,7 @@ let deferredInstall = null;
 window.addEventListener("beforeinstallprompt", e => {
   e.preventDefault();
   deferredInstall = e;
-  installBtnEl.style.display = "block";
+  if (!HAS_NATIVE) installBtnEl.style.display = "block";
 });
 window.addEventListener("appinstalled", () => {
   deferredInstall = null;
@@ -229,7 +242,10 @@ async function installApp() {
   deferredInstall = null;
   installBtnEl.style.display = "none";
 }
-if (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) {
+if (HAS_NATIVE) {
+  installNoteEl.textContent = "أنت تستخدم تطبيق روزالين الأصلي لأندرويد ✅";
+  reminderNoteEl.textContent = "في تطبيق أندرويد: التذكيرات القريبة (خلال 24 ساعة) والتذكيرات اليومية تُضاف لمنبه الجوال وتعمل والتطبيق مغلق وبدون إنترنت. حذف التذكير من هنا لا يحذف المنبه من تطبيق الساعة.";
+} else if (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) {
   installNoteEl.textContent = "التطبيق مثبّت ويعمل بشكل مستقل ✅";
 }
 if ("serviceWorker" in navigator) {
@@ -266,6 +282,7 @@ function stopSpeaking() {
   try { if (curSource) { curSource.stop(); } } catch (e) {}
   curSource = null;
   if ("speechSynthesis" in window) speechSynthesis.cancel();
+  try { if (HAS_NATIVE) Android.stopSpeak(); } catch (e) {}
 }
 
 /* ---------------- الصوت: صوت جوجل (Gemini) ---------------- */
@@ -346,9 +363,15 @@ function populateVoices() {
     oDevVoiceEl.appendChild(o);
   });
   oDevVoiceEl.value = settings.deviceVoice || "";
-  voiceInfoEl.textContent = ar.length
-    ? "أصوات عربية في جوالك: " + ar.length
-    : "ما لقيت صوت عربي في جوالك الآن. سيُستخدم صوت Gemini بدلاً منه.";
+  if (HAS_NATIVE) {
+    voiceInfoEl.textContent = nativeTts()
+      ? "صوت الجوال العربي داخل التطبيق: جاهز ✅"
+      : "صوت الجوال العربي داخل التطبيق غير جاهز. سيُستخدم صوت Gemini بدلاً منه.";
+  } else {
+    voiceInfoEl.textContent = ar.length
+      ? "أصوات عربية في جوالك: " + ar.length
+      : "ما لقيت صوت عربي في جوالك الآن. سيُستخدم صوت Gemini بدلاً منه.";
+  }
 }
 
 if ("speechSynthesis" in window) {
@@ -478,7 +501,15 @@ async function speak(text) {
   for (const src of order) {
     if (token !== speakToken) return true;
     if (src === "device") {
-      if (pickVoice().voice) { deviceSpeak(rest); return true; }
+      if (nativeTts()) {
+        try {
+          Android.speak(rest, settings.gender === "female" ? 1.1 : 0.85);
+          return true;
+        } catch (e) {}
+      } else if (pickVoice().voice) {
+        deviceSpeak(rest);
+        return true;
+      }
     } else {
       rest = await cloudSpeak(rest, token);
       if (!rest) return true;
@@ -532,9 +563,38 @@ function saveOpts() {
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, listening = false, recLang = "ar-SD";
 
+/* ردود التطبيق الأصلي للإدخال الصوتي */
+window.onNativeListening = on => {
+  listening = !!on;
+  micBtn.textContent = on ? "⏹️" : "🎤";
+  micBtn.classList.toggle("on", !!on);
+};
+window.onNativeSpeech = t => {
+  inputEl.value = t;
+  sendMsg();
+};
+window.onNativeSpeechError = c => {
+  const map = {
+    "no_permission": "اسمح للتطبيق باستخدام المايكروفون من إعدادات الجوال.",
+    "unavailable": "خدمة التعرف على الكلام غير متوفرة. تأكد من تحديث تطبيق Google.",
+    "7": "ما سمعت شي، حاول تاني.",
+    "6": "ما سمعت شي، حاول تاني.",
+    "9": "اسمح للتطبيق باستخدام المايكروفون.",
+    "2": "في مشكلة في النت.",
+    "3": "مشكلة في الصوت."
+  };
+  toast(map[String(c)] || ("تعذر الإدخال الصوتي (" + c + ")"), 4000);
+};
+
 function toggleMic() {
-  if (!SR) { alert("المتصفح ما بدعم الإدخال الصوتي. استخدم Chrome."); return; }
   ensureAudio();
+  if (HAS_NATIVE && typeof Android.startListening === "function") {
+    if (listening) { try { Android.stopListening(); } catch (e) {} return; }
+    stopSpeaking();
+    try { Android.startListening(); } catch (e) {}
+    return;
+  }
+  if (!SR) { alert("المتصفح ما بدعم الإدخال الصوتي. استخدم Chrome."); return; }
   if (listening && rec) { rec.stop(); return; }
   stopSpeaking();
   rec = new SR();
@@ -806,6 +866,29 @@ async function learn(userText, reply) {
   } catch (e) {}
 }
 
+/* ---------------- نسخ احتياطي ---------------- */
+function exportData() {
+  const data = JSON.stringify({ v: 1, memory, reminders, settings: Object.assign({}, settings) });
+  prompt("اضغط مطولاً على النص، حدّد الكل، ثم انسخ. لا تشاركه مع أحد.", data);
+}
+
+function importData() {
+  const t = prompt("الصق النص المنسوخ هنا:");
+  if (!t) return;
+  try {
+    const d = JSON.parse(t);
+    if (Array.isArray(d.memory)) memory = d.memory.filter(x => typeof x === "string").slice(-60);
+    if (Array.isArray(d.reminders)) reminders = d.reminders.map(r => Object.assign({}, r, { sys: false }));
+    if (d.settings && typeof d.settings === "object") settings = Object.assign(settings, d.settings);
+    save(); saveSettings(); saveReminders();
+    refreshButtons(); renderReminders(); populateVoices();
+    syncAllAlarms();
+    toast("تمت الاستعادة ✅", 3000);
+  } catch (e) {
+    alert("النص غير صحيح.");
+  }
+}
+
 /* ---------------- المحادثات القديمة ---------------- */
 function openHistory() { histPanelEl.style.display = "flex"; histBack(); }
 function closeHistory() { histPanelEl.style.display = "none"; }
@@ -831,6 +914,37 @@ function histBack() {
     };
     hListEl.appendChild(b);
   });
+}
+
+/* ---------------- منبه الجوال الحقيقي (تطبيق أندرويد فقط) ---------------- */
+function syncSystemAlarm(r) {
+  if (!HAS_NATIVE || typeof Android.setAlarm !== "function" || r.sys) return false;
+  const parts = r.time.split(":").map(Number);
+  let ok = false;
+  try {
+    if (r.daily) {
+      ok = Android.setAlarm(parts[0], parts[1], r.text, true);
+    } else {
+      const diff = atTime(r.date, r.time) - Date.now();
+      if (diff > 0 && diff <= 24 * 3600 * 1000) {
+        ok = Android.setAlarm(parts[0], parts[1], r.text, false);
+      } else {
+        return false;
+      }
+    }
+  } catch (e) { ok = false; }
+  if (ok) { r.sys = true; saveReminders(); }
+  return !!ok;
+}
+
+function syncAllAlarms() {
+  if (!HAS_NATIVE) return;
+  let n = 0;
+  reminders.forEach(r => { if (!r.sys && syncSystemAlarm(r)) n++; });
+  if (n) {
+    renderReminders();
+    toast("أضفت " + n + " تذكير لمنبه الجوال ⏰", 3500);
+  }
 }
 
 /* ---------------- ضبط التذكير بالكلام ---------------- */
@@ -922,11 +1036,21 @@ async function tryReminder(text, code) {
       pendingReminder = { text: rText === "تذكير" ? "" : rText };
       return "الساعة كم أنبهك؟";
     }
-    reminders.push({ id: Date.now(), text: rText, time: when.time, daily: when.daily, date: when.date, last: "" });
+    const r = { id: Date.now(), text: rText, time: when.time, daily: when.daily, date: when.date, last: "", sys: false };
+    reminders.push(r);
     saveReminders();
+    const sysOk = syncSystemAlarm(r);
     renderReminders();
     askNotify();
-    return "تمام" + (settings.name ? " يا " + settings.name : "") + "، بنبهك " + dayWord(when.date, when.daily) + " الساعة " + fmt12(when.time) + ": " + rText + " ⏰\nخلّي التطبيق مفتوح وقت التنبيه.";
+    let tail;
+    if (HAS_NATIVE) {
+      tail = sysOk
+        ? "\nأضفته لمنبه الجوال ✅ وبرن حتى والتطبيق مغلق."
+        : "\nموعده بعد أكثر من 24 ساعة، فبضيفه لمنبه الجوال لما تفتح التطبيق وقد قرب موعده.";
+    } else {
+      tail = "\nخلّي التطبيق مفتوح وقت التنبيه.";
+    }
+    return "تمام" + (settings.name ? " يا " + settings.name : "") + "، بنبهك " + dayWord(when.date, when.daily) + " الساعة " + fmt12(when.time) + ": " + rText + " ⏰" + tail;
   }
 
   return null;
@@ -1044,11 +1168,16 @@ function addReminder() {
   if (!daily && atTime(date, time) <= now) {
     const t = new Date(); t.setDate(t.getDate() + 1); date = dateKey(t);
   }
-  reminders.push({ id: Date.now(), text, time, daily, date, last: "" });
+  const r = { id: Date.now(), text, time, daily, date, last: "", sys: false };
+  reminders.push(r);
   saveReminders();
   rTextEl.value = "";
+  const sysOk = syncSystemAlarm(r);
   renderReminders();
   askNotify();
+  if (HAS_NATIVE) {
+    toast(sysOk ? "أضفته لمنبه الجوال ✅" : "موعده بعد أكثر من 24 ساعة، فبيُضاف للمنبه لما تفتح التطبيق وقد قرب موعده.", 4000);
+  }
 }
 
 function renderReminders() {
@@ -1058,10 +1187,15 @@ function renderReminders() {
     const row = document.createElement("div");
     row.className = "ritem";
     const s = document.createElement("span");
-    s.textContent = r.time + " — " + r.text + (r.daily ? " (يومي)" : "");
+    s.textContent = r.time + " — " + r.text + (r.daily ? " (يومي)" : "") + (r.sys ? " ⏰✓" : "");
     const b = document.createElement("button");
     b.textContent = "🗑️";
-    b.onclick = () => { reminders = reminders.filter(x => x.id !== r.id); saveReminders(); renderReminders(); };
+    b.onclick = () => {
+      reminders = reminders.filter(x => x.id !== r.id);
+      saveReminders();
+      renderReminders();
+      if (r.sys) toast("احذف المنبه من تطبيق الساعة كمان.", 4000);
+    };
     row.append(s, b);
     rListEl.appendChild(row);
   });
@@ -1111,17 +1245,19 @@ function checkReminders() {
   const today = dateKey(now);
   let changed = false;
   [...reminders].forEach(r => {
+    const bySystem = HAS_NATIVE && r.sys;
     if (r.daily) {
       const diff = now - atTime(today, r.time);
       if (r.last !== today && diff >= 0 && diff <= 30 * 60 * 1000) {
-        r.last = today; changed = true; fire(r, false);
+        r.last = today; changed = true;
+        if (!bySystem) fire(r, false);
       }
     } else {
       const t = atTime(r.date, r.time);
       if (now >= t) {
         reminders = reminders.filter(x => x.id !== r.id);
         changed = true;
-        fire(r, now - t > 10 * 60 * 1000);
+        if (!bySystem) fire(r, now - t > 10 * 60 * 1000);
       }
     }
   });
@@ -1147,13 +1283,14 @@ function toggleWake() {
   applyWake();
 }
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") { applyWake(); checkReminders(); }
+  if (document.visibilityState === "visible") { applyWake(); checkReminders(); syncAllAlarms(); }
 });
 
 refreshButtons();
 render();
 applyWake();
 checkReminders();
+syncAllAlarms();
 startupGreeting();
 </script>
 </body>
