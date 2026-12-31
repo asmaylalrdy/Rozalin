@@ -16,6 +16,43 @@
   const parse = s => { try { return JSON.parse(s); } catch (e) { return { error: "failed" }; } };
   const NEED = "اسمح بالصلاحية من النافذة اللي ظهرت، ثم أعد الأمر. ولو ما ظهرت نافذة، افعلها من إعدادات الجوال، التطبيقات، روزالين، الأذونات.";
 
+  /* ---------- اختيار صوت المرأة وصوت الرجل ---------- */
+  if (typeof Android.listVoices === "function") {
+    const voiceKey = () => settings.gender === "female" ? "voiceF" : "voiceM";
+
+    const originalSpeak = speak;
+    speak = function (text) {
+      Android.setVoice(settings[voiceKey()] || "");
+      return originalSpeak(text);
+    };
+
+    populateVoices = function () {
+      const list = parse(Android.listVoices());
+      const voicesList = Array.isArray(list) ? list : [];
+      oDevVoiceEl.innerHTML = "";
+      const auto = document.createElement("option");
+      auto.value = "";
+      auto.textContent = "تلقائي";
+      oDevVoiceEl.appendChild(auto);
+      voicesList.forEach((v, i) => {
+        const o = document.createElement("option");
+        o.value = v.name;
+        o.textContent = "صوت " + (i + 1) + " " + v.country + (v.network ? " (يحتاج نت)" : " (بدون نت)");
+        oDevVoiceEl.appendChild(o);
+      });
+      oDevVoiceEl.value = settings[voiceKey()] || "";
+      const who = settings.gender === "female" ? "المرأة 👩" : "الرجل 👨";
+      voiceInfoEl.textContent = "أصوات عربية: " + voicesList.length +
+        ". القائمة الآن تختار صوت " + who + ". جرّب الأصوات واختر الأنسب، ثم غيّر زر 👩/👨 واختر للثاني.";
+    };
+
+    oDevVoiceEl.addEventListener("change", () => {
+      settings[voiceKey()] = oDevVoiceEl.value;
+      saveSettings();
+      speak("أهلاً، أنا روزالين. كيف صوتي؟");
+    });
+  }
+
   function reply(text, always) {
     addBubble(text, "bot");
     if (always || settings.auto) speak(text);
@@ -93,7 +130,7 @@
 
   function doSend(raw, rest, whatsapp) {
     const m = rest.match(SEP);
-    let name = m ? rest.slice(0, m.index) : rest;
+    const name = m ? rest.slice(0, m.index) : rest;
     let body = m ? rest.slice(m.index + m[0].length).trim() : "";
     userSaid(raw);
     const c = pickContact(name);
