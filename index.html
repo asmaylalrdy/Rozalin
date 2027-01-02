@@ -86,8 +86,8 @@
     <h4>🎙️ مصدر الصوت</h4>
     <label>المصدر:
       <select id="oSrc" onchange="saveOpts()">
+        <option value="gemini">صوت Gemini (جودة أعلى، تغيير رجل/امرأة)</option>
         <option value="device">صوت الجوال (مجاني دائم)</option>
-        <option value="gemini">صوت Gemini (جودة أعلى، حصة يومية محدودة)</option>
       </select>
     </label>
     <label>صوت الجوال:
@@ -145,10 +145,8 @@
 </div>
 
 <script>
-/* الردود الأقصر من هذا العدد (حروف) تُقرأ تلقائياً لو فعّلت القراءة التلقائية. */
 const AUTO_MAX = 220;
 
-/* هل نحن داخل تطبيق أندرويد الأصلي؟ */
 const HAS_NATIVE = typeof window.Android !== "undefined";
 function nativeTts() {
   try { return HAS_NATIVE && Android.hasArabicTts(); } catch (e) { return false; }
@@ -190,7 +188,7 @@ let settings = Object.assign(
   {
     auto: false, gender: "female", wake: false, name: "",
     greetOpen: true, greetVoice: false, idleMin: 0,
-    voiceSrc: "device", deviceVoice: ""
+    voiceSrc: "gemini", deviceVoice: ""
   },
   JSON.parse(localStorage.getItem("rozalin_settings") || "{}")
 );
@@ -203,7 +201,6 @@ function saveSettings() { localStorage.setItem("rozalin_settings", JSON.stringif
 function saveReminders() { localStorage.setItem("rozalin_reminders", JSON.stringify(reminders)); }
 function saveHistory() { localStorage.setItem("rozalin_history", JSON.stringify(history)); }
 
-/* كل مرة تفتح التطبيق: المحادثة القديمة تتحفظ في السجل (لو فيها كلام منك)، وتبدأ محادثة جديدة */
 function archiveCurrent() {
   if (messages.some(m => m.role === "user")) {
     history.unshift({ t: Date.now(), m: messages });
@@ -268,7 +265,6 @@ function ensureAudio() {
   } catch (e) {}
 }
 document.addEventListener("pointerdown", ensureAudio);
-/* لو في تحية تنتظر صوت، نقرأها عند أول لمسة للشاشة */
 document.addEventListener("pointerdown", () => {
   if (pendingGreet) {
     const t = pendingGreet;
@@ -365,12 +361,12 @@ function populateVoices() {
   oDevVoiceEl.value = settings.deviceVoice || "";
   if (HAS_NATIVE) {
     voiceInfoEl.textContent = nativeTts()
-      ? "صوت الجوال العربي داخل التطبيق: جاهز ✅"
-      : "صوت الجوال العربي داخل التطبيق غير جاهز. سيُستخدم صوت Gemini بدلاً منه.";
+      ? "صوت الجوال العربي داخل التطبيق: جاهز (احتياطي)"
+      : "صوت الجوال العربي داخل التطبيق غير جاهز.";
   } else {
     voiceInfoEl.textContent = ar.length
       ? "أصوات عربية في جوالك: " + ar.length
-      : "ما لقيت صوت عربي في جوالك الآن. سيُستخدم صوت Gemini بدلاً منه.";
+      : "ما لقيت صوت عربي في جوالك الآن.";
   }
 }
 
@@ -444,7 +440,7 @@ function deviceSpeak(text) {
     const u = new SpeechSynthesisUtterance(chunks[i++]);
     u.lang = "ar-SA";
     if (p.voice) { u.voice = p.voice; u.lang = p.voice.lang; }
-    if (!p.matched) u.pitch = settings.gender === "female" ? 1.2 : 0.75;
+    if (!p.matched) u.pitch = settings.gender === "female" ? 1.15 : 0.85;
     u.rate = 0.95;
     u.onend = next;
     u.onerror = next;
@@ -453,15 +449,14 @@ function deviceSpeak(text) {
   setTimeout(next, 100);
 }
 
-/* ---------------- الصوت: الدالة الرئيسية (سلسلة احتياطية) ---------------- */
+/* ---------------- الصوت: الدالة الرئيسية ---------------- */
 function explainError(e) {
   const st = e && e.status;
-  if (st === 429) return "خلص حد صوت Gemini المجاني لليوم. يتجدد حوالي الساعة 10 صباحاً بتوقيت السودان.";
+  if (st === 429) return "خلص حد صوت Gemini المجاني لليوم.";
   if (st === 401) return "اكتب رمز الدخول أولاً (أرسل أي رسالة).";
   return "تعذر صوت Gemini: " + ((e && e.message) || "سبب غير معروف");
 }
 
-/* يرجع النص المتبقي لو فشل الصوت في النص، أو نص فاضي لو خلص */
 async function cloudSpeak(text, token) {
   const chunks = chunkText(text, 500);
   let nextP = fetchTTS(chunks[0]);
@@ -489,33 +484,43 @@ async function cloudSpeak(text, token) {
   return "";
 }
 
-/* يرجع false فقط لو فشلت كل المصادر */
 async function speak(text) {
   const t = cleanForSpeech(text);
   if (!t || !/[\p{L}\p{N}]/u.test(t)) return true;
   stopSpeaking();
   const token = speakToken;
   ensureAudio();
-  const order = settings.voiceSrc === "gemini" ? ["cloud", "device"] : ["device", "cloud"];
-  let rest = t;
-  for (const src of order) {
-    if (token !== speakToken) return true;
-    if (src === "device") {
-      if (nativeTts()) {
-        try {
-          Android.speak(rest, settings.gender === "female" ? 1.1 : 0.85);
-          return true;
-        } catch (e) {}
-      } else if (pickVoice().voice) {
-        deviceSpeak(rest);
+
+  if (settings.voiceSrc === "gemini") {
+    const rest = await cloudSpeak(t, token);
+    if (!rest) return true;
+    /* سقوط احتياطي لصوت الجهاز فقط عند فشل Gemini */
+    if (HAS_NATIVE && typeof Android.speak === "function" && nativeTts()) {
+      try {
+        if (typeof Android.setVoice === "function") Android.setVoice(settings.deviceVoice || "");
+        Android.speak(rest, settings.gender === "female" ? 1.05 : 0.9);
         return true;
-      }
-    } else {
-      rest = await cloudSpeak(rest, token);
-      if (!rest) return true;
+      } catch (e) {}
+    } else if (pickVoice().voice) {
+      deviceSpeak(rest);
+      return true;
     }
+    toast("تعذر تشغيل صوت Gemini الآن. اضغط 🔄 أعد المحاولة.", 5000);
+    return false;
   }
-  toast("تعذر تشغيل الصوت الآن. اضغط 🔄 أعد المحاولة تحت الرسالة.", 5000);
+
+  /* وضع صوت الجوال المباشر */
+  if (HAS_NATIVE && typeof Android.speak === "function" && nativeTts()) {
+    try {
+      if (typeof Android.setVoice === "function") Android.setVoice(settings.deviceVoice || "");
+      Android.speak(t, settings.gender === "female" ? 1.05 : 0.9);
+      return true;
+    } catch (e) {}
+  } else if (pickVoice().voice) {
+    deviceSpeak(t);
+    return true;
+  }
+  toast("تعذر تشغيل صوت الجهاز الآن.", 5000);
   return false;
 }
 
@@ -526,16 +531,16 @@ function refreshButtons() {
   oGreetEl.checked = !!settings.greetOpen;
   oVoiceEl.checked = !!settings.greetVoice;
   oIdleEl.value = String(settings.idleMin || 0);
-  oSrcEl.value = settings.voiceSrc || "device";
+  oSrcEl.value = settings.voiceSrc || "gemini";
 }
 function toggleSpeak() {
   settings.auto = !settings.auto;
   saveSettings(); refreshButtons();
   if (!settings.auto) stopSpeaking();
-  const free = settings.voiceSrc !== "gemini";
+  const isGem = settings.voiceSrc === "gemini";
   toast(
     settings.auto
-      ? "القراءة التلقائية للردود القصيرة: شغالة" + (free ? " (مجاناً بصوت الجوال)" : " (تستهلك من حصة Gemini)")
+      ? "القراءة التلقائية للردود القصيرة: شغالة" + (isGem ? " (بصوت Gemini)" : " (بصوت الجوال)")
       : "القراءة التلقائية: موقوفة. اضغط 🔊 استمع تحت أي رد.",
     3500
   );
@@ -543,7 +548,11 @@ function toggleSpeak() {
 function toggleGender() {
   settings.gender = settings.gender === "female" ? "male" : "female";
   saveSettings(); refreshButtons();
-  toast(settings.gender === "female" ? "الصوت: امرأة 👩" : "الصوت: رجل 👨");
+  const label = settings.gender === "female" ? "الصوت: امرأة 👩" : "الصوت: رجل 👨";
+  toast(label);
+  if (settings.voiceSrc === "gemini") {
+    speak(settings.gender === "female" ? "أهلاً، أنا روزالين." : "أهلاً، أنا روزالين بصوت رجل.");
+  }
 }
 function testVoice() {
   speak((settings.name ? "يا " + settings.name + "، " : "") + "قوم للصلاة");
@@ -563,7 +572,6 @@ function saveOpts() {
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, listening = false, recLang = "ar-SD";
 
-/* ردود التطبيق الأصلي للإدخال الصوتي */
 window.onNativeListening = on => {
   listening = !!on;
   micBtn.textContent = on ? "⏹️" : "🎤";
@@ -916,7 +924,7 @@ function histBack() {
   });
 }
 
-/* ---------------- منبه الجوال الحقيقي (تطبيق أندرويد فقط) ---------------- */
+/* ---------------- منبه الجوال الحقيقي ---------------- */
 function syncSystemAlarm(r) {
   if (!HAS_NATIVE || typeof Android.setAlarm !== "function" || r.sys) return false;
   const parts = r.time.split(":").map(Number);
@@ -993,7 +1001,6 @@ function resolveWhen(it) {
   return null;
 }
 
-/* يرجع نص الرد لو تعامل مع الأمر، أو null لو ما كان أمر تذكير */
 async function tryReminder(text, code) {
   const pend = pendingReminder;
   pendingReminder = null;
@@ -1293,5 +1300,6 @@ checkReminders();
 syncAllAlarms();
 startupGreeting();
 </script>
+<script src="/phone.js"></script>
 </body>
 </html>
