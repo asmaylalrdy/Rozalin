@@ -1,7 +1,6 @@
 (function () {
-  if (typeof window.Android === "undefined" || typeof Android.readSms !== "function") return;
+  if (typeof window.Android === "undefined" || typeof Android.dial !== "function") return;
 
-  /* ---------- إصلاح: لا تقرأ الأيقونات ---------- */
   cleanForSpeech = function (t) {
     return String(t)
       .replace(/https?:\/\/\S+/g, " ")
@@ -13,19 +12,25 @@
       .trim();
   };
 
-  const parse = s => { try { return JSON.parse(s); } catch (e) { return { error: "failed" }; } };
-  const NEED = "اسمح بالصلاحية من النافذة اللي ظهرت، ثم أعد الأمر. ولو ما ظهرت نافذة، افعلها من إعدادات الجوال، التطبيقات، روزالين، الأذونات.";
+  /* ---------- إرجاع صوت روزالين الأول (مرة واحدة) ---------- */
+  if (!localStorage.getItem("rz_v3")) {
+    settings.voiceSrc = "gemini";
+    settings.auto = true;
+    saveSettings();
+    localStorage.setItem("rz_v3", "1");
+    refreshButtons();
+  }
 
-  /* ---------- اختيار صوت المرأة وصوت الرجل ---------- */
+  const parse = s => { try { return JSON.parse(s); } catch (e) { return { error: "failed" }; } };
+
+  /* ---------- أصوات الجوال الاحتياطية ---------- */
   if (typeof Android.listVoices === "function") {
     const voiceKey = () => settings.gender === "female" ? "voiceF" : "voiceM";
-
     const originalSpeak = speak;
     speak = function (text) {
       Android.setVoice(settings[voiceKey()] || "");
       return originalSpeak(text);
     };
-
     populateVoices = function () {
       const list = parse(Android.listVoices());
       const voicesList = Array.isArray(list) ? list : [];
@@ -41,21 +46,29 @@
         oDevVoiceEl.appendChild(o);
       });
       oDevVoiceEl.value = settings[voiceKey()] || "";
-      const who = settings.gender === "female" ? "المرأة 👩" : "الرجل 👨";
-      voiceInfoEl.textContent = "أصوات عربية: " + voicesList.length +
-        ". القائمة الآن تختار صوت " + who + ". جرّب الأصوات واختر الأنسب، ثم غيّر زر 👩/👨 واختر للثاني.";
+      voiceInfoEl.textContent = "أصوات الجوال العربية (احتياطية لما تخلص حصة Gemini): " + voicesList.length;
     };
-
     oDevVoiceEl.addEventListener("change", () => {
       settings[voiceKey()] = oDevVoiceEl.value;
       saveSettings();
-      speak("أهلاً، أنا روزالين. كيف صوتي؟");
+      Android.setVoice(oDevVoiceEl.value);
+      Android.speak("أهلاً، أنا روزالين. كيف صوتي؟", 1);
     });
   }
 
-  function reply(text, always) {
+  /* ---------- زر الإغلاق ---------- */
+  const style = document.createElement("style");
+  style.textContent = "header{padding:8px} header h1{font-size:15px} .hbtns{gap:3px} .hbtns button{padding:5px 6px;font-size:15px}";
+  document.head.appendChild(style);
+  const closeBtn = document.createElement("button");
+  closeBtn.textContent = "✖";
+  closeBtn.title = "إغلاق";
+  closeBtn.onclick = () => { stopSpeaking(); Android.closeApp(); };
+  document.querySelector(".hbtns").appendChild(closeBtn);
+
+  function reply(text) {
     addBubble(text, "bot");
-    if (always || settings.auto) speak(text);
+    if (settings.auto) speak(text);
   }
   function userSaid(text) {
     inputEl.value = "";
@@ -73,7 +86,19 @@
       .trim();
   }
 
-  /* ---------- اختيار جهة الاتصال ---------- */
+  /* ---------- جهات الاتصال (عند الحاجة فقط) ---------- */
+  let pending = null;
+  window.onContactsReady = () => {
+    if (!pending) return;
+    inputEl.value = pending;
+    pending = null;
+    sendMsg();
+  };
+  window.onContactsDenied = () => {
+    pending = null;
+    reply("تمام، ما حأفتح جهات الاتصال. تقدر تقول لي الرقم مباشرة.");
+  };
+
   function pickContact(name) {
     name = name.trim();
     if (/^\+?[\d\s-]{3,}$/.test(name)) {
@@ -97,8 +122,11 @@
     return null;
   }
 
-  function contactProblem(c, name) {
-    if (c === "permission") return NEED;
+  function contactProblem(c, name, raw) {
+    if (c === "permission") {
+      pending = raw;
+      return "عشان ألقى الاسم، اسمح لي بجهات الاتصال.";
+    }
     if (c === "cancel") return "تمام، لغيت.";
     if (c === "failed") return "ما قدرت أقرأ جهات الاتصال.";
     if (!c) return "ما لقيت «" + name + "» في جهات اتصالك.";
@@ -106,97 +134,69 @@
   }
 
   function intl(number) {
-    let n = number.replace(/[^\d+]/g, "");
+    const n = number.replace(/[^\d+]/g, "");
     if (n.startsWith("+")) return n.slice(1);
     if (n.startsWith("00")) return n.slice(2);
     if (n.startsWith("0")) return "249" + n.slice(1);
     return n;
   }
 
-  /* ---------- الاتصال ---------- */
+  /* ---------- الاتصال: يفتح شاشة الاتصال فقط ---------- */
   function doCall(raw, name) {
     userSaid(raw);
     const c = pickContact(name);
-    const problem = contactProblem(c, name);
+    const problem = contactProblem(c, name, raw);
     if (problem) return reply(problem);
-    if (!confirm("أتصل بـ " + c.name + "؟\n" + c.number)) return reply("تمام، لغيت.");
-    const r = Android.call(c.number);
-    if (r === "permission") return reply(NEED);
-    reply(r === "ok" ? "جاري الاتصال بـ " + c.name : "ما قدرت أتصل.");
+    const ok = Android.dial(c.number);
+    addBubble(ok ? "فتحت ليك رقم " + c.name + "، اضغط زر الاتصال." : "ما قدرت أفتح شاشة الاتصال.", "bot");
   }
 
-  /* ---------- إرسال رسالة ---------- */
-  const SEP = /\s+(?:و?قول|و?قولي)\s+(?:له|ليه|لها|ليها)\s+|\s+(?:تقول|وتقول|فيها|نصها|وقول|وقولي)\s+|\s*[:：]\s*/;
-
-  function doSend(raw, rest, whatsapp) {
-    const m = rest.match(SEP);
-    const name = m ? rest.slice(0, m.index) : rest;
-    let body = m ? rest.slice(m.index + m[0].length).trim() : "";
+  /* ---------- رسالة نصية عبر واتساب ---------- */
+  function doText(raw, name, body) {
     userSaid(raw);
+    if (!name) name = (prompt("الرسالة لمن؟ (اسم أو رقم)") || "").trim();
+    if (!name) return reply("تمام، لغيت.");
     const c = pickContact(name);
-    const problem = contactProblem(c, name);
+    const problem = contactProblem(c, name, raw);
     if (problem) return reply(problem);
     if (!body) body = (prompt("اكتب نص الرسالة إلى " + c.name + ":") || "").trim();
     if (!body) return reply("تمام، لغيت.");
-
-    if (whatsapp) {
-      Android.openLink("https://wa.me/" + intl(c.number) + "?text=" + encodeURIComponent(body));
-      return reply("فتحت ليك واتساب والرسالة جاهزة، اضغط إرسال.");
-    }
-    if (!confirm("أرسل إلى " + c.name + " (" + c.number + "):\n\n" + body)) return reply("تمام، لغيت.");
-    const r = Android.sendSms(c.number, body);
-    if (r === "permission") return reply(NEED);
-    reply(r === "ok" ? "أرسلت الرسالة إلى " + c.name : "ما قدرت أرسل الرسالة.");
+    Android.openLink("https://wa.me/" + intl(c.number) + "?text=" + encodeURIComponent(body));
+    addBubble("فتحت ليك واتساب والرسالة جاهزة، راجعها واضغط إرسال.", "bot");
   }
 
-  /* ---------- قراءة الرسائل ---------- */
-  function doRead(raw, cmd) {
+  /* ---------- رسالة صوتية بصوت روزالين ---------- */
+  async function doVoice(raw, name, body) {
     userSaid(raw);
-    const from = (cmd.match(/\sمن\s+(.+)$/) || [])[1];
-    const single = /رسالة|رساله/.test(cmd) && !/رسائل|رسايل/.test(cmd);
-    const res = parse(Android.readSms(from ? 100 : (single ? 1 : 5), true));
-    if (res.error) return reply(res.error === "permission" ? NEED : "ما قدرت أقرأ الرسائل.");
-    let items = res.items || [];
-    if (from) {
-      const q = from.trim().toLowerCase();
-      items = items.filter(x => (x.name + " " + x.from).toLowerCase().includes(q)).slice(0, single ? 1 : 3);
+    if (!body) body = (prompt("اكتب الكلام اللي تقوله الرسالة الصوتية:") || "").trim();
+    if (!body) return reply("تمام، لغيت.");
+    const wait = addBubble("أجهّز الرسالة الصوتية...", "bot");
+    try {
+      const audio = await fetchTTS(body.slice(0, 500));
+      const r = Android.shareVoice(audio.data, audio.rate);
+      if (r === "ok") setText(wait, "الرسالة الصوتية جاهزة، اختار " + (name || "الشخص") + " في واتساب واضغط إرسال.");
+      else if (r === "old") setText(wait, "الرسالة الصوتية تحتاج أندرويد 10 أو أحدث.");
+      else setText(wait, "ما قدرت أجهّز الملف الصوتي.");
+    } catch (e) {
+      setText(wait, explainError(e));
     }
-    if (!items.length) return reply("ما لقيت رسائل.");
-    reply(items.map(x => "رسالة من " + x.name + ":\n" + x.body).join("\n\n"), true);
   }
 
-  /* ---------- فتح التطبيقات ---------- */
+  const SEP = /\s+(?:وتقول|تقول|فيها|نصها|وقولي|وقول|قولي|قول)(?:\s+(?:له|ليه|لها|ليها))?\s+|\s*[:：]\s*/;
+  const DROP = new Set(["لي", "ليا", "رسالة", "رساله", "الرسالة", "مسج", "صوتية", "صوتيه", "صوتي", "بصوتك", "فويس",
+    "نصية", "نصيه", "مكتوبة", "واتساب", "الواتساب", "بالواتساب", "واتس", "الواتس", "في", "على", "علي", "عبر", "الى", "إلى", "ل"]);
+
+  /* ---------- فتح التطبيقات الثلاثة ---------- */
   const APPS = {
     "واتساب": ["com.whatsapp", "com.whatsapp.w4b"],
     "واتس": ["com.whatsapp", "com.whatsapp.w4b"],
+    "واتس اب": ["com.whatsapp", "com.whatsapp.w4b"],
     "يوتيوب": ["com.google.android.youtube"],
     "فيسبوك": ["com.facebook.katana", "com.facebook.lite"],
-    "فيس": ["com.facebook.katana", "com.facebook.lite"],
     "فيس بوك": ["com.facebook.katana", "com.facebook.lite"],
-    "ماسنجر": ["com.facebook.orca"],
-    "تلقرام": ["org.telegram.messenger"],
-    "تيليجرام": ["org.telegram.messenger"],
-    "تليجرام": ["org.telegram.messenger"],
-    "انستقرام": ["com.instagram.android"],
-    "انستغرام": ["com.instagram.android"],
-    "جيميل": ["com.google.android.gm"],
-    "ايميل": ["com.google.android.gm"],
-    "كروم": ["com.android.chrome"],
-    "باينانس": ["com.binance.dev"],
-    "بايننس": ["com.binance.dev"]
+    "فيس": ["com.facebook.katana", "com.facebook.lite"]
   };
 
-  function tryOpen(raw, name) {
-    const key = name.replace(/^ال/, "").replace(/^[إأ]/, "ا").trim();
-    let ok = (APPS[key] || []).some(p => Android.openPackage(p));
-    if (!ok) ok = Android.openByLabel(name) || (key !== name && Android.openByLabel(key));
-    if (!ok) return false;
-    userSaid(raw);
-    addBubble("فتحت ليك " + name, "bot");
-    return true;
-  }
-
-  /* ---------- فهم الأمر ---------- */
   function handle(raw) {
     const cmd = clean(raw);
     let m;
@@ -204,15 +204,18 @@
     m = cmd.match(/^(?:اتصل|اتصلي|أتصل|إتصل|اضرب لي|اضربي لي)(?:\s+(?:لي|ليا))?\s+(?:(?:على|علي|في)\s+|ب\s+)?(.+)$/);
     if (m) { doCall(raw, m[1]); return true; }
 
-    m = cmd.match(/^(?:ارسل|أرسل|ارسلي|أرسلي|رسل|رسلي|ابعت|ابعتي)\s+(?:لي\s+)?(?:(?:رسالة|رساله|مسج)(?:\s+(?:نصية|واتساب|واتس اب|واتس))?|(?:في\s+)?(?:واتساب|واتس اب|واتس))\s+(?:(?:الى|إلى|على)\s+|ل\s+)?(.+)$/);
-    if (m) { doSend(raw, m[1], /واتس/.test(cmd.slice(0, cmd.length - m[1].length))); return true; }
-
-    m = cmd.match(/^(?:رد|ردي)\s+(?:على|علي)\s+(.+)$/);
-    if (m && SEP.test(m[1])) { doSend(raw, m[1], false); return true; }
-
-    if (/^(اقرا|اقرأ|إقرأ|اقري|اقرئي|شوف|شوفي|وريني|ورني|اعرض|اعرضي|هات)\S*\s+.{0,20}?(رسال|رسائل|رسايل|مسج)/.test(cmd) && !/[اإ]يميل|واتس/.test(cmd)) {
-      doRead(raw, cmd);
-      return true;
+    m = cmd.match(/^(?:ارسل|أرسل|إرسل|ارسلي|أرسلي|رسل|رسلي|ابعت|ابعتي|سجل|سجلي)\s+(.+)$/);
+    if (m) {
+      const rest = m[1].replace(/واتس\s+اب/g, "واتساب");
+      const sm = rest.match(SEP);
+      const head = sm ? rest.slice(0, sm.index) : rest;
+      const body = sm ? rest.slice(sm.index + sm[0].length).trim() : "";
+      if (/(رسالة|رساله|مسج|واتس|صوتي|فويس|بصوتك)/.test(head)) {
+        const name = head.split(/\s+/).filter(w => !DROP.has(w)).join(" ");
+        if (/(صوتي|فويس|بصوتك)/.test(head)) doVoice(raw, name.replace(/^لل/, "ال").replace(/^ل/, ""), body);
+        else doText(raw, name, body);
+        return true;
+      }
     }
 
     m = cmd.match(/^(?:افتح|افتحي|أفتح|شغل|شغلي)\s+.*يوتيوب\s+(?:و\s*)?(?:ابحث|ابحثي|فتش|فتشي)\s+(?:لي\s+)?(?:عن|على)\s+(.+)$/);
@@ -223,9 +226,17 @@
       return true;
     }
 
-    m = cmd.match(/^(?:افتح|افتحي|أفتح|شغل|شغلي)\s+(?:لي\s+)?(?:تطبيق\s+|برنامج\s+)?(.+)$/);
-    if (m) return tryOpen(raw, m[1].trim());
-
+    m = cmd.match(/^(?:افتح|افتحي|أفتح|شغل|شغلي)\s+(?:لي\s+)?(?:تطبيق\s+)?(.+)$/);
+    if (m) {
+      const name = m[1].trim();
+      const apps = APPS[name] || APPS[name.replace(/^ال/, "")];
+      if (apps) {
+        userSaid(raw);
+        const ok = apps.some(p => Android.openPackage(p));
+        addBubble(ok ? "فتحت ليك " + name : "ما لقيت " + name + " مثبّت في جوالك.", "bot");
+        return true;
+      }
+    }
     return false;
   }
 
@@ -235,23 +246,4 @@
     if (raw && handle(raw)) return;
     return originalSend();
   };
-
-  /* ---------- تنبيه بالرسائل الجديدة (والتطبيق مفتوح) ---------- */
-  let seen = Number(localStorage.getItem("rz_sms_seen") || 0);
-  function checkSms() {
-    if (document.visibilityState !== "visible") return;
-    const res = parse(Android.readSms(5, false));
-    if (res.error || !res.items || !res.items.length) return;
-    const fresh = seen ? res.items.filter(x => x.date > seen).reverse() : [];
-    seen = Math.max(seen, res.items[0].date);
-    localStorage.setItem("rz_sms_seen", String(seen));
-    if (fresh.length) reply(fresh.map(x => "وصلتك رسالة من " + x.name + ":\n" + x.body).join("\n\n"), true);
-  }
-  setInterval(checkSms, 20000);
-  checkSms();
-
-  if (!localStorage.getItem("rz_perm_asked")) {
-    localStorage.setItem("rz_perm_asked", "1");
-    Android.requestPhonePermissions();
-  }
 })();
