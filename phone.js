@@ -12,25 +12,20 @@
       .trim();
   };
 
-  /* ---------- إرجاع صوت روزالين الأول (مرة واحدة) ---------- */
-  if (!localStorage.getItem("rz_v3")) {
+  /* ---------- إرجاع صوت Gemini كأساسي لتغيير الجنس (مرة واحدة) ---------- */
+  if (!localStorage.getItem("rz_v4")) {
     settings.voiceSrc = "gemini";
     settings.auto = true;
     saveSettings();
-    localStorage.setItem("rz_v3", "1");
+    localStorage.setItem("rz_v4", "1");
     refreshButtons();
   }
 
   const parse = s => { try { return JSON.parse(s); } catch (e) { return { error: "failed" }; } };
 
-  /* ---------- أصوات الجوال الاحتياطية ---------- */
+  /* ---------- أصوات الجوال الاحتياطية (لا تفرض نفسها فوق Gemini) ---------- */
   if (typeof Android.listVoices === "function") {
     const voiceKey = () => settings.gender === "female" ? "voiceF" : "voiceM";
-    const originalSpeak = speak;
-    speak = function (text) {
-      Android.setVoice(settings[voiceKey()] || "");
-      return originalSpeak(text);
-    };
     populateVoices = function () {
       const list = parse(Android.listVoices());
       const voicesList = Array.isArray(list) ? list : [];
@@ -46,13 +41,15 @@
         oDevVoiceEl.appendChild(o);
       });
       oDevVoiceEl.value = settings[voiceKey()] || "";
-      voiceInfoEl.textContent = "أصوات الجوال العربية (احتياطية لما تخلص حصة Gemini): " + voicesList.length;
+      voiceInfoEl.textContent = "أصوات الجوال العربية (احتياطية عند اختيار صوت الجوال أو فشل Gemini): " + voicesList.length;
     };
     oDevVoiceEl.addEventListener("change", () => {
       settings[voiceKey()] = oDevVoiceEl.value;
       saveSettings();
-      Android.setVoice(oDevVoiceEl.value);
-      Android.speak("أهلاً، أنا روزالين. كيف صوتي؟", 1);
+      if (settings.voiceSrc === "device") {
+        Android.setVoice(oDevVoiceEl.value);
+        Android.speak("أهلاً، أنا روزالين. كيف صوتي؟", settings.gender === "female" ? 1.05 : 0.9);
+      }
     });
   }
 
